@@ -6,6 +6,38 @@ import { TextInput } from './TextInput.js';
 
 export type SidebarFilter = 'all' | 'pinned' | 'archived';
 
+const SIDEBAR_HELP_TOKENS = [
+  '↑↓:pick',
+  '⏎:open',
+  'n:new',
+  'N:dir',
+  'd:del',
+  'r:ren',
+  'p:pin',
+  'm:move',
+  'a:arch',
+  'f:fork',
+];
+
+function wrapTokens(tokens: string[], maxWidth: number): string[] {
+  const lines: string[] = [];
+  let current = '';
+  for (const token of tokens) {
+    if (!current) {
+      current = token;
+    } else if (current.length + 1 + token.length <= maxWidth) {
+      current = `${current} ${token}`;
+    } else {
+      lines.push(current);
+      current = token;
+    }
+  }
+  if (current) {
+    lines.push(current);
+  }
+  return lines;
+}
+
 type SidebarRow =
   | { kind: 'new_chat'; id: string }
   | { kind: 'new_folder_chat'; id: string; folder: FolderItem; depth: number }
@@ -240,7 +272,13 @@ export function Sidebar({
   const selectedRow = rows[safeIndex];
 
   const innerWidth = Math.max(10, width - 4);
-  const listViewport = Math.max(3, height - 6);
+  const footerLines = confirmDelete
+    ? [`Delete ${confirmDelete.kind}? (y/N)`]
+    : !focused
+      ? ['Tab:chats']
+      : wrapTokens(SIDEBAR_HELP_TOKENS, innerWidth);
+  const footerHeight = footerLines.length;
+  const listViewport = Math.max(3, height - 5 - footerHeight);
   const maxScrollTop = Math.max(0, rows.length - listViewport);
   const clampedScrollTop = Math.min(scrollTop, maxScrollTop);
 
@@ -304,13 +342,8 @@ export function Sidebar({
         return;
       }
       if (externalMouse.localY === 2) {
-        if (externalMouse.localX <= 8) {
+        if (!creatingFolder) {
           setSearching(true);
-        } else if (externalMouse.localX <= 14) {
-          onNewChat();
-        } else if (externalMouse.localX <= 22) {
-          setNewFolderName('');
-          setCreatingFolder(true);
         }
         return;
       }
@@ -471,13 +504,6 @@ export function Sidebar({
 
   const visible = rows.slice(clampedScrollTop, clampedScrollTop + listViewport);
   const showHeaderTitle = innerWidth >= 24;
-  const footerText = !focused
-    ? 'Tab:chats'
-    : innerWidth >= 28
-      ? '↑↓:pick ⏎:open p:pin m:dir'
-      : innerWidth >= 20
-        ? '↑↓:pick ⏎:open p:pin'
-        : '↑↓ ⏎ p:pin';
 
   return (
     <Box
@@ -488,7 +514,7 @@ export function Sidebar({
       borderColor={focused ? 'cyan' : 'gray'}
       paddingX={1}
     >
-      <Box justifyContent={showHeaderTitle ? 'space-between' : 'flex-end'} width={innerWidth} height={1}>
+      <Box justifyContent={showHeaderTitle ? 'space-between' : 'flex-end'} width={innerWidth} height={1} flexShrink={0}>
         {showHeaderTitle && (
           <Text bold color={focused ? 'cyan' : 'white'} wrap="truncate">
             Chats
@@ -507,7 +533,7 @@ export function Sidebar({
         </Box>
       </Box>
 
-      <Box width={innerWidth} height={1}>
+      <Box width={innerWidth} height={1} flexShrink={0}>
         {searching ? (
           <Box width={innerWidth} height={1}>
             <Text color="yellow">/ </Text>
@@ -543,12 +569,12 @@ export function Sidebar({
           </Box>
         ) : (
           <Text dimColor wrap="truncate-end">
-            {searchQuery ? `Filter: "${searchQuery}" (/ edit)` : '/:find n:new N:dir'}
+            {searchQuery ? `Filter: "${searchQuery}" (/ edit)` : '/: find'}
           </Text>
         )}
       </Box>
 
-      <Box flexDirection="column" flexGrow={1} marginTop={1} height={listViewport}>
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden" marginTop={1} height={listViewport}>
         {visible.length === 0 ? (
           <Text dimColor>No chats</Text>
         ) : (
@@ -683,15 +709,22 @@ export function Sidebar({
         )}
       </Box>
 
-      <Box width={innerWidth} height={1}>
+      <Box flexDirection="column" width={innerWidth} height={footerHeight} flexShrink={0}>
         {confirmDelete ? (
           <Text color="red" bold wrap="truncate-end">
-            Delete {confirmDelete.kind}? (y/N)
+            {footerLines[0]}
           </Text>
         ) : (
-          <Text dimColor={!focused} color={focused ? 'cyan' : undefined} wrap="truncate-end">
-            {footerText}
-          </Text>
+          footerLines.map((line, i) => (
+            <Text
+              key={`footer:${i}`}
+              dimColor={!focused}
+              color={focused ? 'cyan' : undefined}
+              wrap="truncate-end"
+            >
+              {line}
+            </Text>
+          ))
         )}
       </Box>
     </Box>
