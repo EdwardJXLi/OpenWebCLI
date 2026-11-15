@@ -140,4 +140,29 @@ describe('OpenWebUIClient folder pagination', () => {
     assert.equal(result.chat.chat.history.messages.a1?.content, 'Done with tool!');
     assert.equal(result.chat.chat.history.messages.a1?.done, true);
   });
+
+  it('fetches folder details including data.model_ids via getFolder', async () => {
+    let requestedUrl = '';
+    const mockFetch: typeof fetch = async (input) => {
+      requestedUrl = String(input);
+      return new Response(
+        JSON.stringify({
+          id: 'folder-1',
+          name: 'Research',
+          data: { model_ids: ['claude-sonnet', 'gpt-4o'] },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const client = new OpenWebUIClient({
+      url: 'http://localhost:3000',
+      token: 'sk-test',
+      fetchImpl: mockFetch,
+    });
+
+    const folder = await client.getFolder('folder-1');
+    assert.equal(requestedUrl, 'http://localhost:3000/api/v1/folders/folder-1');
+    assert.deepEqual(folder.data?.model_ids, ['claude-sonnet', 'gpt-4o']);
+  });
 });

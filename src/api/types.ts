@@ -253,6 +253,18 @@ export interface TagItem {
   user_id?: string;
 }
 
+export interface FolderData {
+  model_ids?: string[];
+  system_prompt?: string;
+  files?: Array<{
+    type?: string;
+    id?: string;
+    name?: string;
+    [key: string]: unknown;
+  }>;
+  [key: string]: unknown;
+}
+
 export interface FolderItem {
   id: string;
   name: string;
@@ -260,6 +272,12 @@ export interface FolderItem {
   user_id?: string;
   is_expanded?: boolean;
   unread_count?: number;
+  meta?: {
+    icon?: string;
+    [key: string]: unknown;
+  } | null;
+  data?: FolderData | null;
+  items?: Record<string, unknown> | null;
   created_at?: number;
   updated_at?: number;
 }

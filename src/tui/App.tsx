@@ -21,6 +21,7 @@ import {
   buildCompletionParams,
   buildPromptVariables,
   filterToolIds,
+  resolveDefaultModelId,
   resolveModelDefaults,
 } from '../api/modelDefaults.js';
 import type {
@@ -162,6 +163,7 @@ export function App({
   }>({ seq: 0, action: 'wheel_up', localY: 0, localX: 0 });
 
   const abortRef = useRef<AbortController | null>(null);
+  const draftSeqRef = useRef(0);
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -171,11 +173,31 @@ export function App({
     try {
       const modelList = await client.listModels();
       setModels(modelList);
-      setSelectedModelId((prev) => prev ?? modelList[0]?.id);
+      setSelectedModelId(
+        (prev) =>
+          prev ??
+          resolveDefaultModelId({
+            folder: activeFolderId
+              ? folders.find((f) => f.id === activeFolderId)
+              : undefined,
+            userSettings,
+            serverConfig,
+            models: modelList,
+            fallbackModelId: connection.defaultModel,
+          }),
+      );
     } catch (err) {
       flashNotice(err instanceof Error ? err.message : 'Failed to load models');
     }
-  }, [client, flashNotice]);
+  }, [
+    client,
+    flashNotice,
+    activeFolderId,
+    folders,
+    userSettings,
+    serverConfig,
+    connection.defaultModel,
+  ]);
 
   const refreshTools = useCallback(async () => {
     try {
@@ -236,20 +258,39 @@ export function App({
 
       setRootChats(chatsRes);
       setPinnedChats(pinnedRes);
-      setFolders(folderList);
+      setFolders((prev) => {
+        const prevById = new Map(prev.map((f) => [f.id, f]));
+        return folderList.map((f) => {
+          const existing = prevById.get(f.id);
+          return existing?.data && !f.data ? { ...f, data: existing.data } : f;
+        });
+      });
 
       if (folderList.length > 0) {
-        const entries = await Promise.all(
-          folderList.map(async (f) => {
-            try {
-              const items = await client.listAllFolderChats(f.id);
-              return [f.id, items] as const;
-            } catch {
-              return [f.id, [] as ChatTitleIdResponse[]] as const;
-            }
-          }),
-        );
+        const [entries, detailedFolders] = await Promise.all([
+          Promise.all(
+            folderList.map(async (f) => {
+              try {
+                const items = await client.listAllFolderChats(f.id);
+                return [f.id, items] as const;
+              } catch {
+                return [f.id, [] as ChatTitleIdResponse[]] as const;
+              }
+            }),
+          ),
+          Promise.all(
+            folderList.map(async (f) => {
+              try {
+                const detail = await client.getFolder(f.id);
+                return { ...f, ...detail };
+              } catch {
+                return f;
+              }
+            }),
+          ),
+        ]);
         setFolderChats(Object.fromEntries(entries));
+        setFolders(detailedFolders);
       } else {
         setFolderChats({});
       }
@@ -284,6 +325,7 @@ export function App({
   );
 
   useEffect(() => {
+    const mountSeq = draftSeqRef.current;
     void (async () => {
       try {
         const [sessionUser, modelList, settings, cfg, toolList] = await Promise.all([
@@ -299,26 +341,14 @@ export function App({
         setServerConfig(cfg);
         setTools(toolList);
 
-        let effectiveModelId = selectedModelId;
-        const hasValidSelected =
-          Boolean(effectiveModelId) &&
-          (modelList.length === 0 || modelList.some((m) => m.id === effectiveModelId));
-        if (!hasValidSelected && !initialModelId) {
-          const settingsModel = settings?.ui?.models?.[0];
-          const validSettingsModel =
-            settingsModel && modelList.some((m) => m.id === settingsModel)
-              ? settingsModel
-              : undefined;
-          effectiveModelId = validSettingsModel ?? modelList[0]?.id;
-          if (effectiveModelId) {
-            setSelectedModelId(effectiveModelId);
-          }
-        } else if (!effectiveModelId) {
-          effectiveModelId = modelList[0]?.id;
-          if (effectiveModelId) {
-            setSelectedModelId(effectiveModelId);
-          }
-        }
+        let effectiveModelId = resolveDefaultModelId({
+          explicitModelId: initialModelId,
+          userSettings: settings,
+          serverConfig: cfg,
+          models: modelList,
+          fallbackModelId: connection.defaultModel,
+        });
+
         if (!systemPrompt && settings?.ui?.system) {
           setSystemPrompt(settings.ui.system);
         }
@@ -326,16 +356,39 @@ export function App({
         if (initialChatId) {
           const loaded = await client.getChat(initialChatId);
           const normalized = normalizeChatObject(loaded.chat);
+          const chatFolder =
+            !normalized.models?.[0] && loaded.folder_id
+              ? await client.getFolder(loaded.folder_id).catch(() => null)
+              : null;
           setActiveChatId(loaded.id);
           setActiveFolderId(loaded.folder_id ?? null);
           setChatObj(normalized);
           if (normalized.models?.[0]) {
             effectiveModelId = normalized.models[0];
+          } else {
+            effectiveModelId = resolveDefaultModelId({
+              explicitModelId: initialModelId,
+              folder: chatFolder,
+              userSettings: settings,
+              serverConfig: cfg,
+              models: modelList,
+              fallbackModelId: connection.defaultModel,
+            });
+          }
+          if (effectiveModelId) {
             setSelectedModelId(effectiveModelId);
           }
           if (normalized.params) {
             setChatParams(normalized.params);
           }
+        } else if (draftSeqRef.current === mountSeq && effectiveModelId) {
+          const resolvedModelId = effectiveModelId;
+          setSelectedModelId(resolvedModelId);
+          setChatObj((prev) =>
+            getActiveBranch(prev).length === 0
+              ? { ...prev, models: [resolvedModelId] }
+              : prev,
+          );
         }
 
         applyDefaultsForModel(
@@ -362,18 +415,36 @@ export function App({
 
   const loadChat = useCallback(
     async (chatId: string) => {
+      draftSeqRef.current += 1;
       try {
         const res = await client.getChat(chatId);
         const normalized = normalizeChatObject(res.chat);
         const folderIdFromSidebar = Object.entries(folderChats).find(([, items]) =>
           items.some((item) => item.id === chatId),
         )?.[0];
+        const resolvedFolderId = res.folder_id ?? folderIdFromSidebar ?? null;
+        let folderForChat = resolvedFolderId
+          ? folders.find((f) => f.id === resolvedFolderId)
+          : undefined;
+        if (resolvedFolderId && !normalized.models?.[0] && !folderForChat?.data) {
+          folderForChat = await client
+            .getFolder(resolvedFolderId)
+            .catch(() => folderForChat);
+        }
         setActiveChatId(res.id);
-        setActiveFolderId(res.folder_id ?? folderIdFromSidebar ?? null);
+        setActiveFolderId(resolvedFolderId);
         setChatObj(normalized);
-        const loadedModelId = normalized.models?.[0] ?? selectedModelId;
-        if (normalized.models?.[0]) {
-          setSelectedModelId(normalized.models[0]);
+        const loadedModelId =
+          normalized.models?.[0] ??
+          resolveDefaultModelId({
+            folder: folderForChat,
+            userSettings,
+            serverConfig,
+            models,
+            fallbackModelId: connection.defaultModel ?? selectedModelId,
+          });
+        if (loadedModelId) {
+          setSelectedModelId(loadedModelId);
         }
         if (normalized.system !== undefined) {
           setSystemPrompt(normalized.system);
@@ -396,7 +467,9 @@ export function App({
       client,
       flashNotice,
       folderChats,
+      folders,
       selectedModelId,
+      connection.defaultModel,
       models,
       serverConfig,
       userSettings,
@@ -408,18 +481,34 @@ export function App({
 
   const startNewChat = useCallback(
     (folderId?: string) => {
+      const reqSeq = ++draftSeqRef.current;
+      const targetFolder = folderId
+        ? folders.find((folder) => folder.id === folderId)
+        : undefined;
+      const nextModelId = resolveDefaultModelId({
+        explicitModelId: folderId ? undefined : initialModelId,
+        folder: targetFolder,
+        userSettings,
+        serverConfig,
+        models,
+        fallbackModelId: initialModelId ?? connection.defaultModel,
+      });
+
       setActiveChatId(undefined);
       setActiveFolderId(folderId ?? null);
+      if (nextModelId) {
+        setSelectedModelId(nextModelId);
+      }
       setChatObj(
         createEmptyChat({
-          model: selectedModelId,
+          model: nextModelId,
           system: systemPrompt || undefined,
           params: chatParams,
         }),
       );
       setAttachments([]);
       applyDefaultsForModel(
-        selectedModelId,
+        nextModelId,
         models,
         serverConfig,
         userSettings,
@@ -427,13 +516,50 @@ export function App({
         tools,
       );
       setFocus('composer');
-      const folderName = folderId
-        ? folders.find((folder) => folder.id === folderId)?.name
-        : undefined;
+      const folderName = targetFolder?.name;
       flashNotice(folderName ? `Started new chat in ${folderName}` : 'Started new chat');
+
+      if (folderId) {
+        void client
+          .getFolder(folderId)
+          .then((freshFolder) => {
+            setFolders((prev) =>
+              prev.map((f) => (f.id === folderId ? { ...f, ...freshFolder } : f)),
+            );
+            if (draftSeqRef.current !== reqSeq) {
+              return;
+            }
+            const freshModelId = resolveDefaultModelId({
+              folder: freshFolder,
+              userSettings,
+              serverConfig,
+              models,
+              fallbackModelId: initialModelId ?? connection.defaultModel,
+            });
+            if (freshModelId && freshModelId !== nextModelId) {
+              setSelectedModelId(freshModelId);
+              setChatObj((prev) =>
+                getActiveBranch(prev).length === 0
+                  ? { ...prev, models: [freshModelId] }
+                  : prev,
+              );
+              applyDefaultsForModel(
+                freshModelId,
+                models,
+                serverConfig,
+                userSettings,
+                user,
+                tools,
+              );
+            }
+          })
+          .catch(() => {});
+      }
     },
     [
-      selectedModelId,
+      client,
+      initialModelId,
+      connection.defaultModel,
       systemPrompt,
       chatParams,
       models,
@@ -740,7 +866,11 @@ export function App({
             return;
           case '/model':
             if (arg) {
+              draftSeqRef.current += 1;
               setSelectedModelId(arg);
+              setChatObj((prev) =>
+                getActiveBranch(prev).length === 0 ? { ...prev, models: [arg] } : prev,
+              );
               applyDefaultsForModel(
                 arg,
                 models,
@@ -749,7 +879,9 @@ export function App({
                 user,
                 tools,
               );
-              void updateActiveProfileFields({ defaultModel: arg }).catch(() => {});
+              if (!activeFolderId) {
+                void updateActiveProfileFields({ defaultModel: arg }).catch(() => {});
+              }
               flashNotice(`Model set to ${arg}`);
             } else {
               setModal({ kind: 'model', tab: 'models' });
@@ -826,11 +958,22 @@ export function App({
         }
       }
 
-      const modelId = selectedModelId ?? models[0]?.id;
+      const modelId =
+        selectedModelId ??
+        resolveDefaultModelId({
+          folder: activeFolderId
+            ? folders.find((f) => f.id === activeFolderId)
+            : undefined,
+          userSettings,
+          serverConfig,
+          models,
+          fallbackModelId: connection.defaultModel,
+        });
       if (!modelId) {
         flashNotice('No model selected or available. Press Ctrl+P to pick or refresh models.');
         return;
       }
+      draftSeqRef.current += 1;
 
       setComposerValue('');
       const modelMeta = models.find((m) => m.id === modelId);
@@ -860,6 +1003,9 @@ export function App({
       client,
       chatObj,
       activeChatId,
+      activeFolderId,
+      folders,
+      connection.defaultModel,
       selectedModelId,
       systemPrompt,
       attachments,
@@ -1103,7 +1249,11 @@ export function App({
               originX={modalOriginX}
               originY={modalOriginY}
               onSelectModel={(modelId) => {
+                draftSeqRef.current += 1;
                 setSelectedModelId(modelId);
+                setChatObj((prev) =>
+                  getActiveBranch(prev).length === 0 ? { ...prev, models: [modelId] } : prev,
+                );
                 applyDefaultsForModel(
                   modelId,
                   models,
@@ -1112,7 +1262,9 @@ export function App({
                   user,
                   tools,
                 );
-                void updateActiveProfileFields({ defaultModel: modelId }).catch(() => {});
+                if (!activeFolderId) {
+                  void updateActiveProfileFields({ defaultModel: modelId }).catch(() => {});
+                }
                 flashNotice(`Model set to ${modelId}`);
               }}
               onSaveSettings={(nextSys, nextParams) => {

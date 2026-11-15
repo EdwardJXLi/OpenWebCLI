@@ -17,6 +17,7 @@ import {
   buildCompletionParams,
   buildPromptVariables,
   filterToolIds,
+  resolveDefaultModelId,
   resolveModelDefaults,
 } from '../../api/modelDefaults.js';
 import type { ChatAttachment, ChatFeatures, ChatParams } from '../../api/types.js';
@@ -94,18 +95,28 @@ export function registerAskCommand(program: Command): void {
         throw new Error('Provide a prompt argument or pipe text via stdin.');
       }
 
-      const [models, userSettings, serverConfig, sessionUser, tools] = await Promise.all([
-        client.listModels(),
-        client.getUserSettings().catch(() => null),
-        client.getConfig().catch(() => null),
-        client.getSessionUser().catch(() => null),
-        client.listTools().catch(() => null),
-      ]);
-      const modelId =
-        opts.model ??
-        connection.defaultModel ??
-        userSettings?.ui?.models?.[0] ??
-        models[0]?.id;
+      const [models, userSettings, serverConfig, sessionUser, tools, existingChat] =
+        await Promise.all([
+          client.listModels(),
+          client.getUserSettings().catch(() => null),
+          client.getConfig().catch(() => null),
+          client.getSessionUser().catch(() => null),
+          client.listTools().catch(() => null),
+          opts.chat ? client.getChat(opts.chat) : Promise.resolve(null),
+        ]);
+      const existingChatObj = existingChat ? normalizeChatObject(existingChat.chat) : null;
+      const existingFolder =
+        !opts.model && !existingChatObj?.models?.[0] && existingChat?.folder_id
+          ? await client.getFolder(existingChat.folder_id).catch(() => null)
+          : null;
+      const modelId = resolveDefaultModelId({
+        explicitModelId: opts.model ?? existingChatObj?.models?.[0],
+        folder: existingFolder,
+        userSettings,
+        serverConfig,
+        models,
+        fallbackModelId: connection.defaultModel,
+      });
       if (!modelId) {
         throw new Error('No models available on the OpenWebUI server.');
       }
@@ -169,8 +180,8 @@ export function registerAskCommand(program: Command): void {
       );
 
       let chatId = opts.chat;
-      let chatObj = chatId
-        ? normalizeChatObject((await client.getChat(chatId)).chat)
+      let chatObj = existingChatObj
+        ? existingChatObj
         : createEmptyChat({
             title: prompt.slice(0, 60),
             model: modelId,

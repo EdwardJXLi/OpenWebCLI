@@ -672,6 +672,10 @@ export class OpenWebUIClient {
     return this.request('/api/v1/folders/');
   }
 
+  async getFolder(folderId: string): Promise<FolderItem> {
+    return this.request(`/api/v1/folders/${encodeURIComponent(folderId)}`);
+  }
+
   async createFolder(name: string, parentId?: string | null): Promise<FolderItem> {
     return this.request('/api/v1/folders/', {
       method: 'POST',

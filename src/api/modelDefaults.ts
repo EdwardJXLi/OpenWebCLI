@@ -1,6 +1,7 @@
 import type {
   ChatFeatures,
   ChatParams,
+  FolderItem,
   OpenWebUIModel,
   ServerConfig,
   SessionUser,
@@ -128,6 +129,68 @@ export function filterToolIds(toolIds: string[], context: ToolContext = {}): str
   }
 
   return available;
+}
+
+export function parseDefaultModels(value?: string | string[] | null): string[] {
+  if (Array.isArray(value)) {
+    return value.map((id) => id.trim()).filter(Boolean);
+  }
+  if (typeof value === 'string') {
+    return value
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export function resolveDefaultModelId(options: {
+  explicitModelId?: string;
+  folder?: FolderItem | null;
+  userSettings?: UserSettings | null;
+  serverConfig?: ServerConfig | null;
+  models?: OpenWebUIModel[];
+  fallbackModelId?: string;
+}): string | undefined {
+  const {
+    explicitModelId,
+    folder,
+    userSettings,
+    serverConfig,
+    models = [],
+    fallbackModelId,
+  } = options;
+
+  const trimmedExplicit = explicitModelId?.trim();
+  if (trimmedExplicit) {
+    return trimmedExplicit;
+  }
+
+  const nonHiddenModels = models.filter((m) => !(m.info?.meta?.hidden ?? false));
+  const candidatePool = nonHiddenModels.length > 0 ? nonHiddenModels : models;
+  const availableIds = new Set(candidatePool.map((m) => m.id));
+
+  const pickFirstValid = (ids?: Array<string | undefined>): string | undefined => {
+    if (!ids || ids.length === 0) {
+      return undefined;
+    }
+    const cleaned = ids.map((id) => id?.trim() ?? '').filter(Boolean);
+    if (cleaned.length === 0) {
+      return undefined;
+    }
+    if (models.length === 0) {
+      return cleaned[0];
+    }
+    return cleaned.find((id) => availableIds.has(id));
+  };
+
+  return (
+    pickFirstValid(folder?.data?.model_ids) ??
+    pickFirstValid(userSettings?.ui?.models) ??
+    pickFirstValid(parseDefaultModels(serverConfig?.default_models)) ??
+    pickFirstValid(fallbackModelId ? [fallbackModelId] : undefined) ??
+    candidatePool[0]?.id
+  );
 }
 
 export function resolveModelDefaults(options: {

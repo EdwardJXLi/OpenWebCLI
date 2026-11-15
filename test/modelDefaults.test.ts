@@ -4,9 +4,11 @@ import {
   buildCompletionFeatures,
   buildCompletionParams,
   filterToolIds,
+  parseDefaultModels,
+  resolveDefaultModelId,
   resolveModelDefaults,
 } from '../src/api/modelDefaults.js';
-import type { OpenWebUIModel } from '../src/api/types.js';
+import type { FolderItem, OpenWebUIModel } from '../src/api/types.js';
 
 describe('modelDefaults', () => {
   it('applies model defaultFeatureIds, toolIds, filterIds, and capabilities', () => {
@@ -181,6 +183,89 @@ describe('modelDefaults availability', () => {
         { ...model, info: { ...model.info, params: { function_calling: 'default' } } },
       )?.function_calling,
       undefined,
+    );
+  });
+});
+
+describe('resolveDefaultModelId', () => {
+  const models: OpenWebUIModel[] = [
+    { id: 'hidden-model', name: 'Hidden', info: { meta: { hidden: true } } },
+    { id: 'general-first', name: 'General First' },
+    { id: 'server-default', name: 'Server Default' },
+    { id: 'user-default', name: 'User Default' },
+    { id: 'folder-default', name: 'Folder Default' },
+  ];
+
+  it('parses server default_models from comma-separated strings or arrays', () => {
+    assert.deepEqual(parseDefaultModels(' model-a, ,model-b '), ['model-a', 'model-b']);
+    assert.deepEqual(parseDefaultModels([' model-c ', '']), ['model-c']);
+    assert.deepEqual(parseDefaultModels(null), []);
+  });
+
+  it('prefers folder model_ids, then user settings, then server default_models, then fallback', () => {
+    const folder: FolderItem = {
+      id: 'f1',
+      name: 'Work',
+      data: { model_ids: ['missing-model', 'folder-default'] },
+    };
+
+    assert.equal(
+      resolveDefaultModelId({
+        folder,
+        userSettings: { ui: { models: ['user-default'] } },
+        serverConfig: { default_models: 'server-default' },
+        models,
+        fallbackModelId: 'general-first',
+      }),
+      'folder-default',
+    );
+
+    assert.equal(
+      resolveDefaultModelId({
+        folder: { id: 'f2', name: 'Empty Folder', data: { model_ids: ['missing-model'] } },
+        userSettings: { ui: { models: ['user-default'] } },
+        serverConfig: { default_models: 'server-default' },
+        models,
+        fallbackModelId: 'general-first',
+      }),
+      'user-default',
+    );
+
+    assert.equal(
+      resolveDefaultModelId({
+        userSettings: { ui: { models: ['hidden-model'] } },
+        serverConfig: { default_models: 'missing, server-default' },
+        models,
+        fallbackModelId: 'general-first',
+      }),
+      'server-default',
+    );
+
+    assert.equal(
+      resolveDefaultModelId({
+        serverConfig: { default_models: '' },
+        models,
+        fallbackModelId: 'general-first',
+      }),
+      'general-first',
+    );
+
+    assert.equal(
+      resolveDefaultModelId({
+        models,
+      }),
+      'general-first',
+    );
+
+    assert.equal(
+      resolveDefaultModelId({
+        explicitModelId: 'custom-override',
+        folder,
+        userSettings: { ui: { models: ['user-default'] } },
+        serverConfig: { default_models: 'server-default' },
+        models,
+      }),
+      'custom-override',
     );
   });
 });
