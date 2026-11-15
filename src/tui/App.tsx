@@ -771,7 +771,7 @@ export function App({
   const noticeHeight = notice ? 1 : 0;
   const composerHeight = getComposerHeight(composerValue, attachments);
   const bodyHeight = Math.max(8, rows - statusHeight - composerHeight - noticeHeight);
-  const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(24, Math.floor(columns * 0.28))) : 0;
+  const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(26, Math.floor(columns * 0.28))) : 0;
   const chatWidth = Math.max(30, columns - sidebarWidth);
 
   const modalContainerHeight = Math.max(8, rows - statusHeight - noticeHeight);
@@ -914,6 +914,11 @@ export function App({
       }
       if (key.tab) {
         setFocus((prev) => {
+          if (key.shift) {
+            if (prev === 'composer') return 'chat';
+            if (prev === 'chat') return sidebarVisible ? 'sidebar' : 'composer';
+            return 'composer';
+          }
           if (prev === 'composer') return sidebarVisible ? 'sidebar' : 'chat';
           if (prev === 'sidebar') return 'chat';
           return 'composer';

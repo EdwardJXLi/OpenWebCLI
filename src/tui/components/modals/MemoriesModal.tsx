@@ -124,6 +124,8 @@ export function MemoriesModal({
     }
   };
 
+  const modalInner = Math.max(20, width - 4);
+
   return (
     <ModalFrame
       title="User Memories"
@@ -133,7 +135,7 @@ export function MemoriesModal({
     >
       {mode === 'list' ? (
         memories.length === 0 ? (
-          <Text dimColor>No saved memories. Press "a" to add one.</Text>
+          <Text dimColor wrap="truncate-end">No saved memories. Press "a" to add one.</Text>
         ) : (
           memories.slice(start, start + maxRows).map((m, i) => {
             const active = start + i === safeIdx;
@@ -146,21 +148,24 @@ export function MemoriesModal({
           })
         )
       ) : (
-        <Box flexDirection="column" gap={1}>
-          <Text>{mode === 'add' ? 'New memory:' : 'Edit memory:'}</Text>
-          <Box borderStyle="single" borderColor="cyan" paddingX={1}>
+        <Box flexDirection="column" gap={1} width={modalInner}>
+          <Text wrap="truncate-end">{mode === 'add' ? 'New memory:' : 'Edit memory:'}</Text>
+          <Box borderStyle="single" borderColor="cyan" paddingX={1} width={modalInner} height={3}>
             <TextInput
               value={draft}
               onChange={setDraft}
               onSubmit={(v) => void handleSubmit(v)}
               focus
+              maxWidth={Math.max(10, modalInner - 4)}
             />
           </Box>
         </Box>
       )}
       {status && (
-        <Box marginTop={1}>
-          <Text color="yellow">{status}</Text>
+        <Box marginTop={1} width={modalInner} height={1}>
+          <Text color="yellow" wrap="truncate-end">
+            {status}
+          </Text>
         </Box>
       )}
     </ModalFrame>

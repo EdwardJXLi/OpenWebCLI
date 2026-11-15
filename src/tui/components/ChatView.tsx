@@ -55,6 +55,7 @@ export function ChatView({
   const [showReasoning, setShowReasoning] = useState<boolean>(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<string>('');
+  const lastLoadedKeyRef = React.useRef<string>('');
 
   const safeMsgIdx = Math.min(selectedMsgIdx, Math.max(0, messages.length - 1));
   const selectedMsg = messages[safeMsgIdx];
@@ -65,11 +66,20 @@ export function ChatView({
     setScrollOffset(0);
     setSelectedMsgIdx(Math.max(0, messages.length - 1));
     setEditingId(null);
+    lastLoadedKeyRef.current = messages.length > 0 ? chatKey : '';
   }, [chatKey]);
 
-  const renderedLines = useMemo<RenderedLine[]>(() => {
+  useEffect(() => {
+    if (messages.length > 0 && lastLoadedKeyRef.current !== chatKey) {
+      lastLoadedKeyRef.current = chatKey;
+      setSelectedMsgIdx(messages.length - 1);
+      setScrollOffset(0);
+    }
+  }, [chatKey, messages.length]);
+
+  const { renderedLines, messageRanges } = useMemo(() => {
     if (messages.length === 0) {
-      return [
+      const emptyLines: RenderedLine[] = [
         { key: 'empty-0', node: <Text> </Text> },
         {
           key: 'empty-1',
@@ -91,15 +101,15 @@ export function ChatView({
               <Text color="green" bold>
                 Ctrl+M
               </Text>
-              <Text> switch model   </Text>
+              <Text> models  </Text>
               <Text color="cyan" bold>
                 Ctrl+K
               </Text>
-              <Text> command palette   </Text>
+              <Text> commands  </Text>
               <Text color="yellow" bold>
                 Ctrl+B
               </Text>
-              <Text> toggle sidebar</Text>
+              <Text> sidebar</Text>
             </Text>
           ),
         },
@@ -111,30 +121,37 @@ export function ChatView({
               <Text color="magenta" bold>
                 /knowledge
               </Text>
-              <Text> attach RAG   </Text>
+              <Text> RAG  </Text>
               <Text color="blue" bold>
                 /tools
               </Text>
-              <Text> web &amp; tools   </Text>
+              <Text> tools  </Text>
               <Text color="gray" bold>
-                Tab
+                Tab / Shift+Tab
               </Text>
-              <Text> switch pane focus</Text>
+              <Text> focus</Text>
             </Text>
           ),
         },
       ];
+      return {
+        renderedLines: emptyLines,
+        messageRanges: [] as Array<{ start: number; end: number }>,
+      };
     }
 
     const lines: RenderedLine[] = [];
+    const ranges: Array<{ start: number; end: number }> = [];
 
     messages.forEach((msg, idx) => {
+      const start = lines.length;
       const isSelected = focused && idx === safeMsgIdx;
       const branch = getSiblingsInfo(chat, msg.id);
-      const branchLabel = branch.total > 1 ? ` [${branch.index + 1}/${branch.total}]` : '';
+      const branchLabel =
+        branch.total > 1 ? ` [←/→ ${branch.index + 1}/${branch.total}]` : '';
       const isUser = msg.role === 'user';
       const isAssistant = msg.role === 'assistant';
-      const roleTag = isUser
+      const rawRoleTag = isUser
         ? 'You'
         : isAssistant
           ? msg.modelName ?? msg.model ?? 'Assistant'
@@ -148,9 +165,15 @@ export function ChatView({
           })
         : '';
 
-      const headerPrefixLen = 2 + (roleTag.length + 2) + branchLabel.length + 2;
       const timeWidth = timeLabel ? timeLabel.length + 1 : 0;
-      const ruleWidth = Math.max(4, innerWidth - headerPrefixLen - timeWidth);
+      const reservedForChrome = 2 + 2 + branchLabel.length + 4 + timeWidth;
+      const maxRoleWidth = Math.max(6, innerWidth - reservedForChrome);
+      const roleTag =
+        rawRoleTag.length > maxRoleWidth
+          ? `${rawRoleTag.slice(0, maxRoleWidth - 1)}…`
+          : rawRoleTag;
+      const headerPrefixLen = 2 + (roleTag.length + 2) + branchLabel.length + 2;
+      const ruleWidth = Math.max(2, innerWidth - headerPrefixLen - timeWidth);
 
       lines.push({
         key: `${msg.id}:hdr`,
@@ -257,7 +280,7 @@ export function ChatView({
             msgIdx: idx,
             node: (
               <Text color="yellow" dimColor italic wrap="truncate-end">
-                {'  '}◇ Thinking ({reasoningText.length} chars — press t in ChatView to expand)
+                {'  '}◇ Thinking ({reasoningText.length} chars — press t to expand)
               </Text>
             ),
           });
@@ -337,10 +360,12 @@ export function ChatView({
         });
       }
 
+      const end = lines.length - 1;
+      ranges.push({ start, end });
       lines.push({ key: `${msg.id}:gap`, msgIdx: idx, node: <Text> </Text> });
     });
 
-    return lines;
+    return { renderedLines: lines, messageRanges: ranges };
   }, [
     messages,
     focused,
@@ -362,6 +387,67 @@ export function ChatView({
     setScrollOffset((s) => Math.max(0, Math.min(maxOffset, Math.min(s, maxOffset) + delta)));
   };
 
+  const scrollToRange = (range: { start: number; end: number }, preferEdge: 'top' | 'bottom') => {
+    const viewEnd = startLine + viewportHeight - 1;
+    let nextStart = startLine;
+    if (preferEdge === 'top') {
+      if (range.start < startLine || range.start > viewEnd) {
+        nextStart = range.start;
+      } else if (range.end > viewEnd && range.end - range.start < viewportHeight) {
+        nextStart = range.end - viewportHeight + 1;
+      }
+    } else {
+      if (range.end > viewEnd) {
+        nextStart = range.end - viewportHeight + 1;
+      } else if (range.start < startLine) {
+        nextStart = range.start;
+      }
+    }
+    const maxStart = Math.max(0, renderedLines.length - viewportHeight);
+    const clampedStart = Math.max(0, Math.min(maxStart, nextStart));
+    setScrollOffset(Math.max(0, maxStart - clampedStart));
+  };
+
+  const stepMessage = (delta: -1 | 1) => {
+    if (messages.length === 0) return;
+    const currentRange = messageRanges[safeMsgIdx];
+    const viewEnd = startLine + viewportHeight - 1;
+
+    if (delta === -1) {
+      // If current message extends above viewport, scroll up within it first
+      if (currentRange && currentRange.start < startLine) {
+        scrollBy(Math.min(3, startLine - currentRange.start));
+        return;
+      }
+      if (safeMsgIdx > 0) {
+        const nextIdx = safeMsgIdx - 1;
+        setSelectedMsgIdx(nextIdx);
+        const nextRange = messageRanges[nextIdx];
+        if (nextRange) {
+          scrollToRange(nextRange, 'top');
+        }
+      } else if (clampedOffset < maxOffset) {
+        setScrollOffset(maxOffset);
+      }
+    } else {
+      // If current message extends below viewport, scroll down within it first
+      if (currentRange && currentRange.end > viewEnd) {
+        scrollBy(-Math.min(3, currentRange.end - viewEnd));
+        return;
+      }
+      if (safeMsgIdx < messages.length - 1) {
+        const nextIdx = safeMsgIdx + 1;
+        setSelectedMsgIdx(nextIdx);
+        const nextRange = messageRanges[nextIdx];
+        if (nextRange) {
+          scrollToRange(nextRange, 'bottom');
+        }
+      } else if (clampedOffset > 0) {
+        setScrollOffset(0);
+      }
+    }
+  };
+
   useEffect(() => {
     if (!externalScroll || externalScroll.seq === 0) return;
     scrollBy(externalScroll.delta);
@@ -369,7 +455,6 @@ export function ChatView({
 
   useEffect(() => {
     if (!externalClick || externalClick.seq === 0) return;
-    // localY is 0-based inside ChatView: 0 = top border, 1..viewportHeight = lines, height-2 = footer
     if (externalClick.localY === height - 2 && clampedOffset > 0 && externalClick.localX >= width - 10) {
       setScrollOffset(0);
       return;
@@ -397,11 +482,19 @@ export function ChatView({
       }
 
       if (key.upArrow) {
-        scrollBy(2);
+        if (focused) {
+          stepMessage(-1);
+        } else {
+          scrollBy(2);
+        }
         return;
       }
       if (key.downArrow) {
-        scrollBy(-2);
+        if (focused) {
+          stepMessage(1);
+        } else {
+          scrollBy(-2);
+        }
         return;
       }
       if (key.pageUp) {
@@ -414,10 +507,16 @@ export function ChatView({
       }
       if (key.home) {
         setScrollOffset(maxOffset);
+        if (focused && messages.length > 0) {
+          setSelectedMsgIdx(0);
+        }
         return;
       }
       if (key.end) {
         setScrollOffset(0);
+        if (focused && messages.length > 0) {
+          setSelectedMsgIdx(messages.length - 1);
+        }
         return;
       }
 
@@ -439,11 +538,11 @@ export function ChatView({
         return;
       }
       if (input === 'p') {
-        setSelectedMsgIdx((i) => Math.max(0, i - 1));
+        stepMessage(-1);
         return;
       }
       if (input === 'n') {
-        setSelectedMsgIdx((i) => Math.min(Math.max(0, messages.length - 1), i + 1));
+        stepMessage(1);
         return;
       }
       if (input === 't') {
@@ -465,7 +564,7 @@ export function ChatView({
         onCopyMessage(getMessageText(selectedMsg));
         return;
       }
-      if (input === 'g' && selectedMsg.role === 'assistant') {
+      if (input === 'r' && selectedMsg.role === 'assistant') {
         onRegenerateMessage(selectedMsg.id);
         return;
       }
@@ -477,9 +576,17 @@ export function ChatView({
     { isActive: focused || allowArrowScroll },
   );
 
-  const footerText = focused
-    ? '↑/↓/j/k:scroll  p/n:msg  [/]:branch  g:regen  e:edit  y:copy  t:think  G:end'
-    : '↑/↓:scroll  Tab:focus chat';
+  const scrollBadge = clampedOffset > 0 ? ` ↑${clampedOffset}` : '';
+  const footerBudget = Math.max(12, innerWidth - scrollBadge.length - 1);
+  const footerText = !focused
+    ? '↑/↓:scroll  Tab:focus chat'
+    : footerBudget >= 70
+      ? '↑/↓:msg  j/k:scroll  ←/→:branch  r:regen  e:edit  y:copy  t:think'
+      : footerBudget >= 56
+        ? '↑/↓:msg ←/→:branch r:regen e:edit y:copy t:think'
+        : footerBudget >= 38
+          ? '↑/↓:msg ←/→:ver r:regen e:edit y:copy'
+          : '↑/↓:msg ←/→ r:regen e:edit';
 
   return (
     <Box
@@ -499,30 +606,35 @@ export function ChatView({
       </Box>
 
       {editingId ? (
-        <Box borderStyle="single" borderColor="yellow" paddingX={1}>
+        <Box borderStyle="single" borderColor="yellow" paddingX={1} width={innerWidth} height={3}>
           <Text color="yellow" bold>
             Edit:{' '}
           </Text>
-          <TextInput
-            value={editDraft}
-            onChange={setEditDraft}
-            onSubmit={(val) => {
-              if (val.trim()) {
-                onEditUserMessage(editingId, val.trim());
-              }
-              setEditingId(null);
-            }}
-            focus={focused}
-          />
+          <Box width={Math.max(8, innerWidth - 10)} height={1}>
+            <TextInput
+              value={editDraft}
+              onChange={setEditDraft}
+              onSubmit={(val) => {
+                if (val.trim()) {
+                  onEditUserMessage(editingId, val.trim());
+                }
+                setEditingId(null);
+              }}
+              focus={focused}
+              maxWidth={Math.max(8, innerWidth - 10)}
+            />
+          </Box>
         </Box>
       ) : (
         <Box justifyContent="space-between" width={innerWidth} height={1}>
-          <Text dimColor={!focused} color={focused ? 'cyan' : undefined} wrap="truncate-end">
-            {footerText}
-          </Text>
+          <Box width={footerBudget} height={1}>
+            <Text dimColor={!focused} color={focused ? 'cyan' : undefined} wrap="truncate-end">
+              {footerText}
+            </Text>
+          </Box>
           {clampedOffset > 0 && (
             <Text color="yellow" bold>
-              {` ↑${clampedOffset}`}
+              {scrollBadge}
             </Text>
           )}
         </Box>

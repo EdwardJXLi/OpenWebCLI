@@ -382,7 +382,7 @@ export function LoginScreen({
             : 1;
 
       if (maxFields > 1 && (key.tab || key.upArrow || key.downArrow)) {
-        const delta = key.upArrow ? -1 : 1;
+        const delta = key.upArrow || (key.tab && key.shift) ? -1 : 1;
         setCredField((f) => (f + delta + maxFields) % maxFields);
       }
     }
@@ -470,6 +470,7 @@ export function LoginScreen({
         borderColor={focused ? 'cyan' : 'gray'}
         paddingX={1}
         width={innerWidth}
+        height={3}
       >
         {inputEl}
       </Box>

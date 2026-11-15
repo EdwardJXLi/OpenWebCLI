@@ -101,35 +101,40 @@ export function PromptsModal({
     }
   });
 
+  const modalInner = Math.max(20, width - 4);
+
   return (
     <ModalFrame
       title="Prompt Templates"
-      footer="Enter/Click: insert into composer  Esc: close"
+      footer="Enter/Click: insert  Esc: close"
       width={width}
       height={height}
     >
-      <Box marginBottom={1}>
+      <Box marginBottom={1} width={modalInner} height={1}>
         <Text color="yellow">Filter: </Text>
-        <TextInput
-          value={query}
-          onChange={(v) => {
-            setQuery(v);
-            setIdx(0);
-          }}
-          placeholder="Search prompt templates..."
-          focus
-        />
+        <Box width={Math.max(10, modalInner - 8)} height={1}>
+          <TextInput
+            value={query}
+            onChange={(v) => {
+              setQuery(v);
+              setIdx(0);
+            }}
+            placeholder="Search prompt templates..."
+            focus
+            maxWidth={Math.max(10, modalInner - 8)}
+          />
+        </Box>
       </Box>
 
       {error ? (
-        <Text color="red">{error}</Text>
+        <Text color="red" wrap="truncate-end">{error}</Text>
       ) : filtered.length === 0 ? (
-        <Text dimColor>No prompt templates found</Text>
+        <Text dimColor wrap="truncate-end">No prompt templates found</Text>
       ) : (
         visible.map((p, i) => {
           const active = start + i === safeIdx;
           return (
-            <Text key={p.command} inverse={active}>
+            <Text key={p.command} inverse={active} wrap="truncate-end">
               {active ? '> ' : '  '}
               {p.command} - {p.title ?? p.name ?? ''}
             </Text>

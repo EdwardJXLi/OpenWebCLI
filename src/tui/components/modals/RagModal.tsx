@@ -87,7 +87,17 @@ export function RagModal({
     if (key.tab) {
       setIdx(0);
       setTab((prev) =>
-        prev === 'knowledge' ? 'files' : prev === 'files' ? 'upload' : 'knowledge',
+        key.shift
+          ? prev === 'knowledge'
+            ? 'upload'
+            : prev === 'upload'
+              ? 'files'
+              : 'knowledge'
+          : prev === 'knowledge'
+            ? 'files'
+            : prev === 'files'
+              ? 'upload'
+              : 'knowledge',
       );
       return;
     }
@@ -169,28 +179,31 @@ export function RagModal({
     }
   };
 
+  const modalInner = Math.max(20, width - 4);
+  const compactTabs = modalInner < 64;
+
   return (
     <ModalFrame
-      title="Files & Knowledge Bases (RAG)"
-      subtitle="Tab: switch tab"
-      footer="Enter/Space/Click: attach or detach  Tab: next tab  Esc: close"
+      title="Files & Knowledge (RAG)"
+      subtitle="Tab/S-Tab: tab"
+      footer="Enter/Space/Click: attach  Tab: next tab  Esc: close"
       width={width}
       height={height}
     >
-      <Box gap={2} marginBottom={1}>
-        <Text bold={tab === 'knowledge'} color={tab === 'knowledge' ? 'cyan' : 'gray'}>
+      <Box gap={2} marginBottom={1} width={modalInner} height={1}>
+        <Text bold={tab === 'knowledge'} color={tab === 'knowledge' ? 'cyan' : 'gray'} wrap="truncate-end">
           [1] Knowledge ({knowledge.length})
         </Text>
-        <Text bold={tab === 'files'} color={tab === 'files' ? 'cyan' : 'gray'}>
-          [2] Uploaded Files ({files.length})
+        <Text bold={tab === 'files'} color={tab === 'files' ? 'cyan' : 'gray'} wrap="truncate-end">
+          {compactTabs ? `[2] Files (${files.length})` : `[2] Uploaded Files (${files.length})`}
         </Text>
-        <Text bold={tab === 'upload'} color={tab === 'upload' ? 'cyan' : 'gray'}>
-          [3] Upload Local File
+        <Text bold={tab === 'upload'} color={tab === 'upload' ? 'cyan' : 'gray'} wrap="truncate-end">
+          {compactTabs ? '[3] Upload' : '[3] Upload File'}
         </Text>
       </Box>
 
       {tab === 'knowledge' && (
-        <Box flexDirection="column">
+        <Box flexDirection="column" width={modalInner}>
           {knowledge.length === 0 ? (
             <Text dimColor>No knowledge bases available</Text>
           ) : (
@@ -198,7 +211,12 @@ export function RagModal({
               const active = start + i === safeIdx;
               const checked = isAttached('collection', k.id);
               return (
-                <Text key={k.id} inverse={active} color={checked ? 'green' : undefined}>
+                <Text
+                  key={k.id}
+                  inverse={active}
+                  color={checked ? 'green' : undefined}
+                  wrap="truncate-end"
+                >
                   {checked ? '[x] ' : '[ ] '}
                   {k.name}
                   {k.description ? ` - ${k.description}` : ''}
@@ -210,7 +228,7 @@ export function RagModal({
       )}
 
       {tab === 'files' && (
-        <Box flexDirection="column">
+        <Box flexDirection="column" width={modalInner}>
           {files.length === 0 ? (
             <Text dimColor>No uploaded files</Text>
           ) : (
@@ -218,7 +236,12 @@ export function RagModal({
               const active = start + i === safeIdx;
               const checked = isAttached('file', f.id);
               return (
-                <Text key={f.id} inverse={active} color={checked ? 'green' : undefined}>
+                <Text
+                  key={f.id}
+                  inverse={active}
+                  color={checked ? 'green' : undefined}
+                  wrap="truncate-end"
+                >
                   {checked ? '[x] ' : '[ ] '}
                   {f.filename ?? f.meta?.name ?? f.id}
                 </Text>
@@ -229,23 +252,26 @@ export function RagModal({
       )}
 
       {tab === 'upload' && (
-        <Box flexDirection="column" gap={1}>
-          <Text>Enter local file path to upload, embed, and attach:</Text>
-          <Box borderStyle="single" borderColor="cyan" paddingX={1}>
+        <Box flexDirection="column" gap={1} width={modalInner}>
+          <Text wrap="truncate-end">Enter local file path to upload, embed, and attach:</Text>
+          <Box borderStyle="single" borderColor="cyan" paddingX={1} width={modalInner} height={3}>
             <TextInput
               value={uploadPath}
               onChange={setUploadPath}
               onSubmit={(val) => void handleUpload(val)}
               placeholder="/path/to/document.pdf"
               focus
+              maxWidth={Math.max(10, modalInner - 4)}
             />
           </Box>
         </Box>
       )}
 
       {statusMsg && (
-        <Box marginTop={1}>
-          <Text color="yellow">{statusMsg}</Text>
+        <Box marginTop={1} width={modalInner} height={1}>
+          <Text color="yellow" wrap="truncate-end">
+            {statusMsg}
+          </Text>
         </Box>
       )}
     </ModalFrame>

@@ -109,6 +109,7 @@ export function Composer({
                 : 'Message or /help (Ctrl+K palette, Ctrl+M models)'
             }
             focus={focused && !isStreaming}
+            maxWidth={Math.max(8, innerWidth - 2)}
           />
         </Box>
       </Box>

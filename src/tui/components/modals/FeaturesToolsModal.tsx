@@ -138,32 +138,42 @@ export function FeaturesToolsModal({
       const toolsHeadingY =
         featureStart + FEATURE_ITEMS.length + (hasModeRow ? 3 : 1);
       const toolIdx = contentY - (toolsHeadingY + 1);
-      if (toolIdx >= 0 && toolIdx < tools.length) {
-        const target = FEATURE_ITEMS.length + modeOffset + toolIdx;
+      if (toolIdx >= 0 && toolIdx < visibleTools.length) {
+        const target = FEATURE_ITEMS.length + modeOffset + toolStart + toolIdx;
         setIdx(target);
         toggleIndex(target);
       }
     }
   });
 
+  const modalInner = Math.max(20, width - 4);
+  const overheadRows = (selectedModel ? 2 : 0) + 1 + FEATURE_ITEMS.length + (hasModeRow ? 2 : 0) + 2;
+  const maxToolRows = Math.max(2, height - 6 - overheadRows);
+  const selectedToolOffset = Math.max(0, safeIdx - FEATURE_ITEMS.length - modeOffset);
+  const toolStart = Math.max(
+    0,
+    Math.min(selectedToolOffset - Math.floor(maxToolRows / 2), tools.length - maxToolRows),
+  );
+  const visibleTools = tools.slice(toolStart, toolStart + maxToolRows);
+
   return (
     <ModalFrame
-      title="Features, Capabilities & Tools"
+      title="Features & Tools"
       subtitle={selectedModel?.id}
       footer="Space/Enter/Click: toggle  Esc: close"
       width={width}
       height={height}
     >
       {selectedModel && (
-        <Box marginBottom={1}>
+        <Box marginBottom={1} width={modalInner} height={1}>
           <Text dimColor wrap="truncate-end">
-            Model caps:{' '}
+            Caps:{' '}
             {activeCaps.length > 0 ? activeCaps.join(', ') : 'default (all enabled)'}
           </Text>
         </Box>
       )}
 
-      <Text bold color="cyan">
+      <Text bold color="cyan" wrap="truncate-end">
         Built-in Features
       </Text>
       {FEATURE_ITEMS.map((item, i) => {
@@ -174,9 +184,9 @@ export function FeaturesToolsModal({
           ? (serverConfig?.features?.[item.serverFlag] ?? true) !== false
           : true;
         const note = !serverOk
-          ? ' [disabled on server]'
+          ? ' [server off]'
           : !capOk
-            ? ' [disabled on model]'
+            ? ' [model off]'
             : '';
 
         return (
@@ -184,6 +194,7 @@ export function FeaturesToolsModal({
             key={item.key}
             inverse={active}
             color={!capOk || !serverOk ? 'gray' : enabled ? 'green' : undefined}
+            wrap="truncate-end"
           >
             {enabled ? '[x] ' : '[ ] '}
             {item.label}
@@ -193,32 +204,38 @@ export function FeaturesToolsModal({
       })}
 
       {hasModeRow && (
-        <Box marginTop={1}>
+        <Box marginTop={1} width={modalInner} height={1}>
           <Text
             inverse={safeIdx === FEATURE_ITEMS.length}
             color="yellow"
+            wrap="truncate-end"
           >
-            {'Tool Calling Mode: '}
+            {'Tool Mode: '}
             <Text bold>{functionCalling}</Text>
-            <Text dimColor> (native = agentic tools, legacy = forced RAG web search)</Text>
+            <Text dimColor> (native=agentic, legacy=RAG)</Text>
           </Text>
         </Box>
       )}
 
-      <Box marginTop={1}>
-        <Text bold color="cyan">
+      <Box marginTop={1} width={modalInner} height={1}>
+        <Text bold color="cyan" wrap="truncate-end">
           Tools &amp; MCP Servers ({tools.length})
         </Text>
       </Box>
       {tools.length === 0 ? (
-        <Text dimColor>No configured tools available</Text>
+        <Text dimColor wrap="truncate-end">No configured tools available</Text>
       ) : (
-        tools.map((tool, i) => {
-          const itemIdx = FEATURE_ITEMS.length + modeOffset + i;
+        visibleTools.map((tool, i) => {
+          const itemIdx = FEATURE_ITEMS.length + modeOffset + toolStart + i;
           const active = itemIdx === safeIdx;
           const enabled = selectedToolIds.includes(tool.id);
           return (
-            <Text key={tool.id} inverse={active} color={enabled ? 'green' : undefined}>
+            <Text
+              key={tool.id}
+              inverse={active}
+              color={enabled ? 'green' : undefined}
+              wrap="truncate-end"
+            >
               {enabled ? '[x] ' : '[ ] '}
               {tool.name} ({tool.id})
             </Text>

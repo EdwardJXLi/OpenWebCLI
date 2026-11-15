@@ -120,7 +120,17 @@ export function ModelModal({
     }
     if (key.tab) {
       setTab((prev) =>
-        prev === 'models' ? 'system' : prev === 'system' ? 'params' : 'models',
+        key.shift
+          ? prev === 'models'
+            ? 'params'
+            : prev === 'params'
+              ? 'system'
+              : 'models'
+          : prev === 'models'
+            ? 'system'
+            : prev === 'system'
+              ? 'params'
+              : 'models',
       );
       return;
     }
@@ -196,43 +206,49 @@ export function ModelModal({
     }
   });
 
+  const modalInner = Math.max(20, width - 4);
+  const inputMax = Math.max(10, modalInner - 14);
+
   return (
     <ModalFrame
       title="Models & Parameters"
-      subtitle={refreshing ? 'Refreshing...' : 'Tab: switch tab  Ctrl+R: refresh'}
-      footer="Enter/Click: select/save  ↑/↓: move  Tab: next tab  Esc: close"
+      subtitle={refreshing ? 'Refreshing...' : 'Tab: tab  Ctrl+R: refresh'}
+      footer="Enter/Click: select  ↑/↓: move  Tab/S-Tab: tab  Esc: close"
       width={width}
       height={height}
     >
-      <Box gap={2} marginBottom={1}>
-        <Text bold={tab === 'models'} color={tab === 'models' ? 'cyan' : 'gray'}>
+      <Box gap={2} marginBottom={1} width={modalInner} height={1}>
+        <Text bold={tab === 'models'} color={tab === 'models' ? 'cyan' : 'gray'} wrap="truncate-end">
           [1] Models ({models.length})
         </Text>
-        <Text bold={tab === 'system'} color={tab === 'system' ? 'cyan' : 'gray'}>
-          [2] System Prompt
+        <Text bold={tab === 'system'} color={tab === 'system' ? 'cyan' : 'gray'} wrap="truncate-end">
+          {modalInner >= 50 ? '[2] System Prompt' : '[2] System'}
         </Text>
-        <Text bold={tab === 'params'} color={tab === 'params' ? 'cyan' : 'gray'}>
-          [3] Parameters
+        <Text bold={tab === 'params'} color={tab === 'params' ? 'cyan' : 'gray'} wrap="truncate-end">
+          {modalInner >= 50 ? '[3] Parameters' : '[3] Params'}
         </Text>
       </Box>
 
       {tab === 'models' && (
-        <Box flexDirection="column">
-          <Box marginBottom={1}>
+        <Box flexDirection="column" width={modalInner}>
+          <Box marginBottom={1} width={modalInner} height={1}>
             <Text color="yellow">Filter: </Text>
-            <TextInput
-              value={query}
-              onChange={(val) => {
-                setQuery(val);
-                setIdx(0);
-              }}
-              onSubmit={commitModelSelection}
-              placeholder="Type to filter models..."
-              focus
-            />
+            <Box width={Math.max(10, modalInner - 8)} height={1}>
+              <TextInput
+                value={query}
+                onChange={(val) => {
+                  setQuery(val);
+                  setIdx(0);
+                }}
+                onSubmit={commitModelSelection}
+                placeholder="Type to filter models..."
+                focus
+                maxWidth={Math.max(10, modalInner - 8)}
+              />
+            </Box>
           </Box>
           {visible.length === 0 ? (
-            <Text dimColor>
+            <Text dimColor wrap="truncate-end">
               {models.length === 0
                 ? 'No models loaded from server. Press Ctrl+R to refresh.'
                 : 'No matching models'}
@@ -262,62 +278,75 @@ export function ModelModal({
       )}
 
       {tab === 'system' && (
-        <Box flexDirection="column" gap={1}>
-          <Text>System prompt for this chat (empty to clear):</Text>
-          <Box borderStyle="single" borderColor="cyan" paddingX={1}>
+        <Box flexDirection="column" gap={1} width={modalInner}>
+          <Text wrap="truncate-end">System prompt for this chat (empty to clear):</Text>
+          <Box borderStyle="single" borderColor="cyan" paddingX={1} width={modalInner} height={3}>
             <TextInput
               value={draftSystem}
               onChange={setDraftSystem}
               onSubmit={saveAllParams}
               placeholder="You are a helpful assistant..."
               focus
+              maxWidth={Math.max(10, modalInner - 4)}
             />
           </Box>
         </Box>
       )}
 
       {tab === 'params' && (
-        <Box flexDirection="column" gap={1}>
-          <Text dimColor>Use Up/Down to choose a field, Enter to save.</Text>
-          <Box>
+        <Box flexDirection="column" gap={1} width={modalInner}>
+          <Text dimColor wrap="truncate-end">Use ↑/↓ to choose a field, Enter to save.</Text>
+          <Box width={modalInner} height={1}>
             <Text color={paramField === 0 ? 'cyan' : 'white'}>Temperature: </Text>
-            <TextInput
-              value={tempInput}
-              onChange={setTempInput}
-              onSubmit={saveAllParams}
-              placeholder="default (e.g. 0.7)"
-              focus={paramField === 0}
-            />
+            <Box width={inputMax} height={1}>
+              <TextInput
+                value={tempInput}
+                onChange={setTempInput}
+                onSubmit={saveAllParams}
+                placeholder="default (e.g. 0.7)"
+                focus={paramField === 0}
+                maxWidth={inputMax}
+              />
+            </Box>
           </Box>
-          <Box>
+          <Box width={modalInner} height={1}>
             <Text color={paramField === 1 ? 'cyan' : 'white'}>Max tokens:  </Text>
-            <TextInput
-              value={maxTokensInput}
-              onChange={setMaxTokensInput}
-              onSubmit={saveAllParams}
-              placeholder="default (e.g. 2048)"
-              focus={paramField === 1}
-            />
+            <Box width={inputMax} height={1}>
+              <TextInput
+                value={maxTokensInput}
+                onChange={setMaxTokensInput}
+                onSubmit={saveAllParams}
+                placeholder="default (e.g. 2048)"
+                focus={paramField === 1}
+                maxWidth={inputMax}
+              />
+            </Box>
           </Box>
-          <Box>
+          <Box width={modalInner} height={1}>
             <Text color={paramField === 2 ? 'cyan' : 'white'}>Top P:       </Text>
-            <TextInput
-              value={topPInput}
-              onChange={setTopPInput}
-              onSubmit={saveAllParams}
-              placeholder="default (e.g. 0.9)"
-              focus={paramField === 2}
-            />
+            <Box width={inputMax} height={1}>
+              <TextInput
+                value={topPInput}
+                onChange={setTopPInput}
+                onSubmit={saveAllParams}
+                placeholder="default (e.g. 0.9)"
+                focus={paramField === 2}
+                maxWidth={inputMax}
+              />
+            </Box>
           </Box>
-          <Box>
+          <Box width={modalInner} height={1}>
             <Text color={paramField === 3 ? 'cyan' : 'white'}>Fn Calling:  </Text>
-            <TextInput
-              value={fcInput}
-              onChange={setFcInput}
-              onSubmit={saveAllParams}
-              placeholder="native or legacy (blank = model default)"
-              focus={paramField === 3}
-            />
+            <Box width={inputMax} height={1}>
+              <TextInput
+                value={fcInput}
+                onChange={setFcInput}
+                onSubmit={saveAllParams}
+                placeholder="native / legacy"
+                focus={paramField === 3}
+                maxWidth={inputMax}
+              />
+            </Box>
           </Box>
         </Box>
       )}

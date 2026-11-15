@@ -7,6 +7,8 @@ import { TextInput } from './TextInput.js';
 export type SidebarFilter = 'all' | 'pinned' | 'archived';
 
 type SidebarRow =
+  | { kind: 'new_chat'; id: string }
+  | { kind: 'spacer'; id: string }
   | { kind: 'section'; id: string; label: string }
   | {
       kind: 'folder';
@@ -97,37 +99,52 @@ export function Sidebar({
   } | null>(null);
 
   const rows = useMemo<SidebarRow[]>(() => {
+    const newChatRow: SidebarRow = { kind: 'new_chat', id: 'action:new_chat' };
+
     if (searchQuery.trim()) {
-      return rootChats.map((chat) => ({
-        kind: 'chat',
-        id: `search:${chat.id}`,
-        chat,
-        depth: 0,
-      }));
+      return [
+        newChatRow,
+        { kind: 'spacer', id: 'spc:top' },
+        ...rootChats.map((chat) => ({
+          kind: 'chat' as const,
+          id: `search:${chat.id}`,
+          chat,
+          depth: 0,
+        })),
+      ];
     }
 
     if (filter === 'pinned') {
-      return pinnedChats.map((chat) => ({
-        kind: 'chat',
-        id: `pin:${chat.id}`,
-        chat,
-        depth: 0,
-        pinned: true,
-      }));
+      return [
+        newChatRow,
+        { kind: 'spacer', id: 'spc:top' },
+        ...pinnedChats.map((chat) => ({
+          kind: 'chat' as const,
+          id: `pin:${chat.id}`,
+          chat,
+          depth: 0,
+          pinned: true,
+        })),
+      ];
     }
 
     if (filter === 'archived') {
-      return archivedChats.map((chat) => ({
-        kind: 'chat',
-        id: `arch:${chat.id}`,
-        chat,
-        depth: 0,
-      }));
+      return [
+        newChatRow,
+        { kind: 'spacer', id: 'spc:top' },
+        ...archivedChats.map((chat) => ({
+          kind: 'chat' as const,
+          id: `arch:${chat.id}`,
+          chat,
+          depth: 0,
+        })),
+      ];
     }
 
-    const out: SidebarRow[] = [];
+    const out: SidebarRow[] = [newChatRow];
 
     if (pinnedChats.length > 0) {
+      out.push({ kind: 'spacer', id: 'spc:pinned' });
       out.push({ kind: 'section', id: 'sec:pinned', label: 'Pinned' });
       for (const chat of pinnedChats) {
         out.push({
@@ -176,14 +193,14 @@ export function Sidebar({
     };
 
     if (folders.length > 0) {
+      out.push({ kind: 'spacer', id: 'spc:folders' });
       out.push({ kind: 'section', id: 'sec:folders', label: 'Folders' });
       appendFolderTree(null, 0);
     }
 
     if (rootChats.length > 0) {
-      if (pinnedChats.length > 0 || folders.length > 0) {
-        out.push({ kind: 'section', id: 'sec:chats', label: 'Chats' });
-      }
+      out.push({ kind: 'spacer', id: 'spc:chats' });
+      out.push({ kind: 'section', id: 'sec:chats', label: 'Chats' });
       for (const chat of rootChats) {
         out.push({
           kind: 'chat',
@@ -200,7 +217,7 @@ export function Sidebar({
   const selectableIndices = useMemo(
     () =>
       rows
-        .map((r, i) => (r.kind === 'section' ? -1 : i))
+        .map((r, i) => (r.kind === 'section' || r.kind === 'spacer' ? -1 : i))
         .filter((i) => i !== -1),
     [rows],
   );
@@ -208,13 +225,14 @@ export function Sidebar({
   const safeIndex = useMemo(() => {
     if (rows.length === 0 || selectableIndices.length === 0) return 0;
     const clamped = Math.min(selectedIndex, rows.length - 1);
-    if (rows[clamped]?.kind !== 'section') return clamped;
+    const kind = rows[clamped]?.kind;
+    if (kind !== 'section' && kind !== 'spacer') return clamped;
     return selectableIndices[0] ?? 0;
   }, [rows, selectableIndices, selectedIndex]);
 
   const selectedRow = rows[safeIndex];
 
-  // Keep selected row within the visible viewport
+  const innerWidth = Math.max(10, width - 4);
   const listViewport = Math.max(3, height - 6);
   const maxScrollTop = Math.max(0, rows.length - listViewport);
   const clampedScrollTop = Math.min(scrollTop, maxScrollTop);
@@ -223,7 +241,6 @@ export function Sidebar({
     setScrollTop((prev) => {
       const top = Math.min(prev, maxScrollTop);
       if (idx < top) {
-        // Include preceding section header if directly above
         if (idx > 0 && rows[idx - 1]?.kind === 'section' && idx - 1 < top) {
           return idx - 1;
         }
@@ -259,10 +276,7 @@ export function Sidebar({
       return;
     }
     if (externalMouse.action === 'click') {
-      // localY is 0-based inside Sidebar:
-      // 0 = top border, 1 = header, 2 = search/hint, 3 = marginTop spacer, 4.. = list rows
       if (externalMouse.localY === 1) {
-        // Filter tabs aligned at right edge: `1:All 2:Pin 3:Arch`
         const rightEnd = width - 2;
         const archStart = rightEnd - 6;
         const pinStart = archStart - 6;
@@ -283,7 +297,6 @@ export function Sidebar({
         return;
       }
       if (externalMouse.localY === 2) {
-        // Action hints: `/:find n:new N:dir`
         if (externalMouse.localX <= 8) {
           setSearching(true);
         } else if (externalMouse.localX <= 14) {
@@ -298,9 +311,11 @@ export function Sidebar({
       if (listRowIdx >= 0 && listRowIdx < listViewport) {
         const targetIdx = clampedScrollTop + listRowIdx;
         const target = rows[targetIdx];
-        if (!target || target.kind === 'section') return;
+        if (!target || target.kind === 'section' || target.kind === 'spacer') return;
         setSelectedIndex(targetIdx);
-        if (target.kind === 'folder') {
+        if (target.kind === 'new_chat') {
+          onNewChat();
+        } else if (target.kind === 'folder') {
           onToggleFolder(target.folder);
         } else if (target.kind === 'chat') {
           onSelectChat(target.chat.id);
@@ -370,7 +385,9 @@ export function Sidebar({
         return;
       }
       if (key.return && selectedRow) {
-        if (selectedRow.kind === 'folder') {
+        if (selectedRow.kind === 'new_chat') {
+          onNewChat();
+        } else if (selectedRow.kind === 'folder') {
           onToggleFolder(selectedRow.folder);
         } else if (selectedRow.kind === 'chat') {
           onSelectChat(selectedRow.chat.id);
@@ -441,8 +458,15 @@ export function Sidebar({
     { isActive: focused },
   );
 
-  const innerWidth = Math.max(10, width - 4);
   const visible = rows.slice(clampedScrollTop, clampedScrollTop + listViewport);
+  const showHeaderTitle = innerWidth >= 24;
+  const footerText = !focused
+    ? 'Tab:chats'
+    : innerWidth >= 28
+      ? '↑↓:pick ⏎:open p:pin m:dir'
+      : innerWidth >= 20
+        ? '↑↓:pick ⏎:open p:pin'
+        : '↑↓ ⏎ p:pin';
 
   return (
     <Box
@@ -453,10 +477,12 @@ export function Sidebar({
       borderColor={focused ? 'cyan' : 'gray'}
       paddingX={1}
     >
-      <Box justifyContent="space-between" width={innerWidth} height={1}>
-        <Text bold color={focused ? 'cyan' : 'white'} wrap="truncate">
-          Chats
-        </Text>
+      <Box justifyContent={showHeaderTitle ? 'space-between' : 'flex-end'} width={innerWidth} height={1}>
+        {showHeaderTitle && (
+          <Text bold color={focused ? 'cyan' : 'white'} wrap="truncate">
+            Chats
+          </Text>
+        )}
         <Box gap={1}>
           <Text color={filter === 'all' ? 'cyan' : 'gray'} bold={filter === 'all'}>
             1:All
@@ -472,31 +498,37 @@ export function Sidebar({
 
       <Box width={innerWidth} height={1}>
         {searching ? (
-          <Box width={innerWidth}>
+          <Box width={innerWidth} height={1}>
             <Text color="yellow">/ </Text>
-            <TextInput
-              value={searchQuery}
-              onChange={onSearchChange}
-              onSubmit={() => setSearching(false)}
-              placeholder="search chats..."
-              focus={searching && focused}
-            />
+            <Box width={Math.max(6, innerWidth - 2)} height={1}>
+              <TextInput
+                value={searchQuery}
+                onChange={onSearchChange}
+                onSubmit={() => setSearching(false)}
+                placeholder="search..."
+                focus={searching && focused}
+                maxWidth={Math.max(6, innerWidth - 2)}
+              />
+            </Box>
           </Box>
         ) : creatingFolder ? (
-          <Box width={innerWidth}>
+          <Box width={innerWidth} height={1}>
             <Text color="yellow">+Dir: </Text>
-            <TextInput
-              value={newFolderName}
-              onChange={setNewFolderName}
-              onSubmit={(val) => {
-                if (val.trim()) {
-                  onCreateFolder(val.trim());
-                }
-                setCreatingFolder(false);
-              }}
-              placeholder="Folder name"
-              focus={creatingFolder && focused}
-            />
+            <Box width={Math.max(6, innerWidth - 6)} height={1}>
+              <TextInput
+                value={newFolderName}
+                onChange={setNewFolderName}
+                onSubmit={(val) => {
+                  if (val.trim()) {
+                    onCreateFolder(val.trim());
+                  }
+                  setCreatingFolder(false);
+                }}
+                placeholder="Folder"
+                focus={creatingFolder && focused}
+                maxWidth={Math.max(6, innerWidth - 6)}
+              />
+            </Box>
           </Box>
         ) : (
           <Text dimColor wrap="truncate-end">
@@ -513,6 +545,24 @@ export function Sidebar({
             const actualIdx = clampedScrollTop + idx;
             const isSelected = focused && actualIdx === safeIndex;
             const maxChars = Math.max(8, innerWidth - 1);
+
+            if (row.kind === 'new_chat') {
+              return (
+                <Text
+                  key={row.id}
+                  inverse={isSelected}
+                  color="green"
+                  bold
+                  wrap="truncate-end"
+                >
+                  + New Chat
+                </Text>
+              );
+            }
+
+            if (row.kind === 'spacer') {
+              return <Text key={row.id}> </Text>;
+            }
 
             if (row.kind === 'section') {
               const secColor =
@@ -533,17 +583,20 @@ export function Sidebar({
                 return (
                   <Box key={row.id} width={innerWidth} height={1}>
                     <Text color="yellow">Ren: </Text>
-                    <TextInput
-                      value={renameText}
-                      onChange={setRenameText}
-                      onSubmit={(val) => {
-                        if (val.trim()) {
-                          onRenameFolder(row.folder.id, val.trim());
-                        }
-                        setRenamingTarget(null);
-                      }}
-                      focus={focused}
-                    />
+                    <Box width={Math.max(6, innerWidth - 5)} height={1}>
+                      <TextInput
+                        value={renameText}
+                        onChange={setRenameText}
+                        onSubmit={(val) => {
+                          if (val.trim()) {
+                            onRenameFolder(row.folder.id, val.trim());
+                          }
+                          setRenamingTarget(null);
+                        }}
+                        focus={focused}
+                        maxWidth={Math.max(6, innerWidth - 5)}
+                      />
+                    </Box>
                   </Box>
                 );
               }
@@ -565,17 +618,20 @@ export function Sidebar({
               return (
                 <Box key={row.id} width={innerWidth} height={1}>
                   <Text color="yellow">Ren: </Text>
-                  <TextInput
-                    value={renameText}
-                    onChange={setRenameText}
-                    onSubmit={(val) => {
-                      if (val.trim()) {
-                        onRenameChat(chat.id, val.trim());
-                      }
-                      setRenamingTarget(null);
-                    }}
-                    focus={focused}
-                  />
+                  <Box width={Math.max(6, innerWidth - 5)} height={1}>
+                    <TextInput
+                      value={renameText}
+                      onChange={setRenameText}
+                      onSubmit={(val) => {
+                        if (val.trim()) {
+                          onRenameChat(chat.id, val.trim());
+                        }
+                        setRenamingTarget(null);
+                      }}
+                      focus={focused}
+                      maxWidth={Math.max(6, innerWidth - 5)}
+                    />
+                  </Box>
                 </Box>
               );
             }
@@ -608,7 +664,7 @@ export function Sidebar({
           </Text>
         ) : (
           <Text dimColor={!focused} color={focused ? 'cyan' : undefined} wrap="truncate-end">
-            {focused ? '↑↓:pick ⏎:open p:pin m:dir' : 'Tab:chats'}
+            {footerText}
           </Text>
         )}
       </Box>

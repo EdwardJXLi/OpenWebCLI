@@ -127,18 +127,29 @@ export function ChatMetaModal({
       }
       if (tab === 'folder' && !creatingFolder) {
         const itemIdx = contentY - 2;
-        if (itemIdx >= 0 && itemIdx < folderOptions.length) {
-          setFolderIdx(itemIdx);
-          moveToOption(folderOptions[itemIdx]!);
+        if (itemIdx >= 0 && itemIdx < visibleFolders.length) {
+          const target = folderStart + itemIdx;
+          setFolderIdx(target);
+          moveToOption(folderOptions[target]!);
         }
       }
     }
   });
 
+  const modalInner = Math.max(20, width - 4);
+  const maxFolderRows = Math.max(3, height - 9);
+  const folderStart = Math.max(
+    0,
+    Math.min(safeFolderIdx - Math.floor(maxFolderRows / 2), folderOptions.length - maxFolderRows),
+  );
+  const visibleFolders = folderOptions.slice(folderStart, folderStart + maxFolderRows);
+
   if (!chatId) {
     return (
       <ModalFrame title="Chat Tags & Folder" width={width} height={height}>
-        <Text dimColor>Send a message first to create the chat before tagging or moving it.</Text>
+        <Text dimColor wrap="truncate-end">
+          Send a message first to create the chat before tagging or moving it.
+        </Text>
       </ModalFrame>
     );
   }
@@ -151,88 +162,98 @@ export function ChatMetaModal({
       width={width}
       height={height}
     >
-      <Box gap={2} marginBottom={1}>
-        <Text bold={tab === 'tags'} color={tab === 'tags' ? 'cyan' : 'gray'}>
+      <Box gap={2} marginBottom={1} width={modalInner} height={1}>
+        <Text bold={tab === 'tags'} color={tab === 'tags' ? 'cyan' : 'gray'} wrap="truncate-end">
           [1] Tags ({tags.length})
         </Text>
-        <Text bold={tab === 'folder'} color={tab === 'folder' ? 'cyan' : 'gray'}>
+        <Text bold={tab === 'folder'} color={tab === 'folder' ? 'cyan' : 'gray'} wrap="truncate-end">
           [2] Folder
         </Text>
       </Box>
 
       {tab === 'tags' ? (
-        <Box flexDirection="column" gap={1}>
-          <Box gap={1}>
+        <Box flexDirection="column" gap={1} width={modalInner}>
+          <Box gap={1} width={modalInner} height={1}>
             <Text>Tags:</Text>
             {tags.length === 0 ? (
               <Text dimColor>(none)</Text>
             ) : (
-              tags.map((t) => (
-                <Text key={t.name} color="cyan">
-                  #{t.name}
-                </Text>
-              ))
+              <Text color="cyan" wrap="truncate-end">
+                {tags.map((t) => `#${t.name}`).join(' ')}
+              </Text>
             )}
           </Box>
-          <Box>
+          <Box width={modalInner} height={1}>
             <Text color="yellow">Add tag: </Text>
-            <TextInput
-              value={newTag}
-              onChange={setNewTag}
-              onSubmit={(val) => {
-                const name = val.trim();
-                if (!name) return;
-                void client
-                  .addChatTag(chatId, name)
-                  .then((updated) => {
-                    setTags(updated);
-                    setNewTag('');
-                    onUpdated();
-                  })
-                  .catch((err: unknown) =>
-                    setStatus(err instanceof Error ? err.message : 'Failed to add tag'),
-                  );
-              }}
-              placeholder="tag-name"
-              focus
-            />
+            <Box width={Math.max(8, modalInner - 9)} height={1}>
+              <TextInput
+                value={newTag}
+                onChange={setNewTag}
+                onSubmit={(val) => {
+                  const name = val.trim();
+                  if (!name) return;
+                  void client
+                    .addChatTag(chatId, name)
+                    .then((updated) => {
+                      setTags(updated);
+                      setNewTag('');
+                      onUpdated();
+                    })
+                    .catch((err: unknown) =>
+                      setStatus(err instanceof Error ? err.message : 'Failed to add tag'),
+                    );
+                }}
+                placeholder="tag-name"
+                focus
+                maxWidth={Math.max(8, modalInner - 9)}
+              />
+            </Box>
           </Box>
         </Box>
       ) : creatingFolder ? (
-        <Box>
-          <Text color="yellow">New folder name: </Text>
-          <TextInput
-            value={newFolderName}
-            onChange={setNewFolderName}
-            onSubmit={(val) => {
-              const name = val.trim();
-              if (!name) {
-                setCreatingFolder(false);
-                return;
-              }
-              void client
-                .createFolder(name)
-                .then((created) => client.moveChatToFolder(chatId, created.id))
-                .then(() => {
+        <Box width={modalInner} height={1}>
+          <Text color="yellow">New folder: </Text>
+          <Box width={Math.max(8, modalInner - 12)} height={1}>
+            <TextInput
+              value={newFolderName}
+              onChange={setNewFolderName}
+              onSubmit={(val) => {
+                const name = val.trim();
+                if (!name) {
                   setCreatingFolder(false);
-                  setNewFolderName('');
-                  setStatus(`Created and moved to "${name}"`);
-                  onUpdated();
-                })
-                .catch((err: unknown) =>
-                  setStatus(err instanceof Error ? err.message : 'Failed to create folder'),
-                );
-            }}
-            focus
-          />
+                  return;
+                }
+                void client
+                  .createFolder(name)
+                  .then((created) => client.moveChatToFolder(chatId, created.id))
+                  .then(() => {
+                    setCreatingFolder(false);
+                    setNewFolderName('');
+                    setStatus(`Created and moved to "${name}"`);
+                    onUpdated();
+                  })
+                  .catch((err: unknown) =>
+                    setStatus(err instanceof Error ? err.message : 'Failed to create folder'),
+                  );
+              }}
+              focus
+              maxWidth={Math.max(8, modalInner - 12)}
+            />
+          </Box>
         </Box>
       ) : (
-        <Box flexDirection="column">
-          {folderOptions.map((f, i) => {
-            const active = i === safeFolderIdx;
+        <Box flexDirection="column" width={modalInner}>
+          {visibleFolders.map((f, i) => {
+            const actual = folderStart + i;
+            const active = actual === safeFolderIdx;
             const current = (currentFolderId ?? null) === f.id;
             return (
-              <Text key={f.id ?? 'root'} inverse={active} color={current ? 'green' : undefined}>
+              <Text
+                key={f.id ?? 'root'}
+                inverse={active}
+                color={current ? 'green' : undefined}
+                wrap="truncate-end"
+              >
                 {current ? '* ' : '  '}
                 {f.name}
               </Text>
@@ -242,8 +263,10 @@ export function ChatMetaModal({
       )}
 
       {status && (
-        <Box marginTop={1}>
-          <Text color="yellow">{status}</Text>
+        <Box marginTop={1} width={modalInner} height={1}>
+          <Text color="yellow" wrap="truncate-end">
+            {status}
+          </Text>
         </Box>
       )}
     </ModalFrame>

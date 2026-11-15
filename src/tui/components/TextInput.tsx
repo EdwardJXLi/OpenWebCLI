@@ -9,6 +9,7 @@ export interface TextInputProps {
   placeholder?: string;
   focus?: boolean;
   mask?: string;
+  maxWidth?: number;
 }
 
 export function TextInput({
@@ -18,6 +19,7 @@ export function TextInput({
   placeholder = '',
   focus = true,
   mask,
+  maxWidth,
 }: TextInputProps): React.JSX.Element {
   const [cursorOffset, setCursorOffset] = useState(value.length);
 
@@ -105,27 +107,51 @@ export function TextInput({
   const displayed = mask ? mask.repeat(value.length) : value;
 
   if (!displayed) {
+    const shownPlaceholder =
+      maxWidth && maxWidth > 2 && placeholder.length > maxWidth - 1
+        ? `${placeholder.slice(0, maxWidth - 2)}…`
+        : placeholder;
     if (!focus) {
-      return <Text dimColor>{placeholder}</Text>;
+      return (
+        <Text dimColor wrap="truncate-end">
+          {shownPlaceholder}
+        </Text>
+      );
     }
     return (
-      <Text>
+      <Text wrap="truncate-end">
         <Text inverse> </Text>
-        <Text dimColor>{placeholder}</Text>
+        <Text dimColor>{shownPlaceholder}</Text>
       </Text>
     );
   }
 
   if (!focus) {
-    return <Text>{displayed}</Text>;
+    const shown =
+      maxWidth && maxWidth > 2 && displayed.length > maxWidth
+        ? `${displayed.slice(0, maxWidth - 1)}…`
+        : displayed;
+    return <Text wrap="truncate-end">{shown}</Text>;
   }
 
-  const beforeCursor = displayed.slice(0, cursorOffset);
-  const cursorChar = displayed[cursorOffset] ?? ' ';
-  const afterCursor = displayed.slice(cursorOffset + 1);
+  let viewStart = 0;
+  let viewEnd = displayed.length;
+  if (maxWidth && maxWidth > 2 && displayed.length >= maxWidth) {
+    const windowSize = maxWidth - 1;
+    if (cursorOffset >= windowSize) {
+      viewStart = cursorOffset - windowSize + 1;
+    }
+    viewEnd = Math.min(displayed.length, viewStart + windowSize);
+  }
+
+  const sliced = displayed.slice(viewStart, viewEnd);
+  const localCursor = cursorOffset - viewStart;
+  const beforeCursor = sliced.slice(0, localCursor);
+  const cursorChar = sliced[localCursor] ?? ' ';
+  const afterCursor = sliced.slice(localCursor + 1);
 
   return (
-    <Text>
+    <Text wrap="truncate-end">
       {beforeCursor}
       <Text inverse>{cursorChar}</Text>
       {afterCursor}

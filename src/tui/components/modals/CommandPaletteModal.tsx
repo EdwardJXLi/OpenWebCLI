@@ -90,38 +90,47 @@ export function CommandPaletteModal({
     }
   });
 
+  const modalInner = Math.max(20, width - 4);
+
   return (
     <ModalFrame
       title="Command Palette"
-      footer="Up/Down: move  Enter/Click: run  Esc: close"
+      footer="↑/↓: move  Enter/Click: run  Esc: close"
       width={width}
       height={height}
     >
-      <Box marginBottom={1}>
+      <Box marginBottom={1} width={modalInner} height={1}>
         <Text color="yellow">&gt; </Text>
-        <TextInput
-          value={query}
-          onChange={(val) => {
-            setQuery(val);
-            setIdx(0);
-          }}
-          placeholder="Filter commands..."
-          focus
-        />
+        <Box width={Math.max(10, modalInner - 2)} height={1}>
+          <TextInput
+            value={query}
+            onChange={(val) => {
+              setQuery(val);
+              setIdx(0);
+            }}
+            placeholder="Filter commands..."
+            focus
+            maxWidth={Math.max(10, modalInner - 2)}
+          />
+        </Box>
       </Box>
 
       {visible.length === 0 ? (
-        <Text dimColor>No matching commands</Text>
+        <Text dimColor wrap="truncate-end">No matching commands</Text>
       ) : (
         visible.map((cmd, i) => {
           const actual = start + i;
           const active = actual === safeIdx;
+          const shortcutLen = cmd.shortcut ? cmd.shortcut.length + 2 : 0;
+          const labelWidth = Math.max(10, modalInner - shortcutLen);
           return (
-            <Box key={cmd.id} justifyContent="space-between">
-              <Text inverse={active}>
-                {active ? '> ' : '  '}
-                {cmd.label}
-              </Text>
+            <Box key={cmd.id} justifyContent="space-between" width={modalInner} height={1}>
+              <Box width={labelWidth} height={1}>
+                <Text inverse={active} wrap="truncate-end">
+                  {active ? '> ' : '  '}
+                  {cmd.label}
+                </Text>
+              </Box>
               {cmd.shortcut && <Text dimColor>{cmd.shortcut}</Text>}
             </Box>
           );

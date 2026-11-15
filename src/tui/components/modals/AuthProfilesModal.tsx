@@ -108,42 +108,63 @@ export function AuthProfilesModal({
     }
   });
 
+  const modalInner = Math.max(20, width - 4);
+  const maxProfileRows = Math.max(2, height - 12);
+  const safeIdx = Math.min(idx, Math.max(0, profiles.length - 1));
+  const profileStart = Math.max(
+    0,
+    Math.min(safeIdx - Math.floor(maxProfileRows / 2), profiles.length - maxProfileRows),
+  );
+  const visibleProfiles = profiles.slice(profileStart, profileStart + maxProfileRows);
+
   return (
     <ModalFrame
       title="Account & Profiles"
-      footer="Enter/Click: set default  l: login/switch  x: logout  o: open OIDC  Esc: close"
+      footer="Enter/Click: default  l:login  x:logout  o:OIDC  Esc:close"
       width={width}
       height={height}
     >
-      <Text>
+      <Text wrap="truncate-end">
         Server: <Text color="cyan">{connection.url}</Text>
       </Text>
-      <Text>
+      <Text wrap="truncate-end">
         User:   <Text color="green">{user ? `${user.name} <${user.email}> (${user.role})` : 'unknown'}</Text>
       </Text>
       {providers.length > 0 && (
-        <Text>
-          OIDC/OAuth providers: <Text color="yellow">{providers.join(', ')}</Text>
+        <Text wrap="truncate-end">
+          OIDC/OAuth: <Text color="yellow">{providers.join(', ')}</Text>
         </Text>
       )}
 
-      <Box marginTop={1} flexDirection="column">
+      <Box marginTop={1} flexDirection="column" width={modalInner}>
         <Text bold>Saved Profiles</Text>
         {profiles.length === 0 ? (
-          <Text dimColor>Using environment configuration. Run `owcli auth login` to save a profile.</Text>
+          <Text dimColor wrap="truncate-end">
+            Using environment config. Run `owcli auth login` to save.
+          </Text>
         ) : (
-          profiles.map((name, i) => (
-            <Text key={name} inverse={i === idx} color={name === activeProfile ? 'green' : undefined}>
-              {name === activeProfile ? '* ' : '  '}
-              {name}
-            </Text>
-          ))
+          visibleProfiles.map((name, i) => {
+            const actual = profileStart + i;
+            return (
+              <Text
+                key={name}
+                inverse={actual === safeIdx}
+                color={name === activeProfile ? 'green' : undefined}
+                wrap="truncate-end"
+              >
+                {name === activeProfile ? '* ' : '  '}
+                {name}
+              </Text>
+            );
+          })
         )}
       </Box>
 
       {status && (
-        <Box marginTop={1}>
-          <Text color="yellow">{status}</Text>
+        <Box marginTop={1} width={modalInner} height={1}>
+          <Text color="yellow" wrap="truncate-end">
+            {status}
+          </Text>
         </Box>
       )}
     </ModalFrame>
