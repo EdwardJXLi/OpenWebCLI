@@ -12,6 +12,12 @@ import {
   toCompletionMessages,
   updateMessageNode,
 } from '../../api/chatTree.js';
+import {
+  buildCompletionFeatures,
+  buildCompletionParams,
+  buildPromptVariables,
+  resolveModelDefaults,
+} from '../../api/modelDefaults.js';
 import type { ChatAttachment, ChatFeatures, ChatParams } from '../../api/types.js';
 import {
   createClientFromOptions,
@@ -87,14 +93,27 @@ export function registerAskCommand(program: Command): void {
         throw new Error('Provide a prompt argument or pipe text via stdin.');
       }
 
-      const models = await client.listModels();
+      const [models, userSettings, serverConfig, sessionUser] = await Promise.all([
+        client.listModels(),
+        client.getUserSettings().catch(() => null),
+        client.getConfig().catch(() => null),
+        client.getSessionUser().catch(() => null),
+      ]);
       const modelId =
         opts.model ??
         connection.defaultModel ??
+        userSettings?.ui?.models?.[0] ??
         models[0]?.id;
       if (!modelId) {
         throw new Error('No models available on the OpenWebUI server.');
       }
+
+      const modelMeta = models.find((m) => m.id === modelId);
+      const defaults = resolveModelDefaults({
+        model: modelMeta,
+        serverConfig,
+        userSettings,
+      });
 
       const attachments: ChatAttachment[] = [];
       for (const f of opts.file ?? []) {
@@ -111,21 +130,31 @@ export function registerAskCommand(program: Command): void {
       if (opts.maxTokens !== undefined && !Number.isNaN(opts.maxTokens)) {
         params.max_tokens = opts.maxTokens;
       }
+      const mergedParams = buildCompletionParams(params, userSettings, modelMeta);
 
-      const features: ChatFeatures = {};
-      if (opts.webSearch) {
-        features.web_search = true;
-      }
-      if (opts.codeInterpreter) {
-        features.code_interpreter = true;
-      }
+      const mergedFeatures = buildCompletionFeatures(
+        {
+          ...defaults.features,
+          ...(opts.webSearch ? { web_search: true } : {}),
+          ...(opts.codeInterpreter ? { code_interpreter: true } : {}),
+        },
+        modelMeta,
+      );
+      const mergedToolIds = Array.from(
+        new Set([...defaults.toolIds, ...(opts.tool ?? [])]),
+      );
 
       const shouldPersist = Boolean(opts.chat || opts.save);
       const needsServerLoop = Boolean(
         shouldPersist ||
-          (opts.tool && opts.tool.length > 0) ||
-          opts.webSearch ||
-          opts.codeInterpreter ||
+          mergedToolIds.length > 0 ||
+          mergedFeatures.web_search ||
+          mergedFeatures.code_interpreter ||
+          mergedFeatures.image_generation ||
+          mergedFeatures.memory ||
+          defaults.terminalId ||
+          defaults.filterIds.length > 0 ||
+          defaults.skillIds.length > 0 ||
           attachments.length > 0,
       );
 
@@ -135,16 +164,10 @@ export function registerAskCommand(program: Command): void {
         : createEmptyChat({
             title: prompt.slice(0, 60),
             model: modelId,
-            system: opts.system ?? connection.defaultSystemPrompt,
-            params,
+            system: opts.system ?? userSettings?.ui?.system ?? connection.defaultSystemPrompt,
+            params: mergedParams,
             files: attachments,
           });
-
-      const modelMeta = models.find((m) => m.id === modelId);
-      const terminalId =
-        typeof modelMeta?.info?.meta?.terminalId === 'string'
-          ? modelMeta.info.meta.terminalId
-          : undefined;
 
       const appended = appendUserAndAssistant(chatObj, prompt, modelId, {
         modelName: modelMeta?.name ?? modelId,
@@ -155,7 +178,7 @@ export function registerAskCommand(program: Command): void {
 
       const completionMessages = toCompletionMessages(
         getActiveBranch(chatObj),
-        opts.system ?? chatObj.system ?? connection.defaultSystemPrompt,
+        opts.system ?? chatObj.system ?? userSettings?.ui?.system ?? connection.defaultSystemPrompt,
       );
 
       let content = '';
@@ -178,12 +201,16 @@ export function registerAskCommand(program: Command): void {
             chat_id: chatId,
             id: appended.assistantMessageId,
             user_message: userNode,
+            model_item: modelMeta,
             session_id: `owcli-${crypto.randomUUID()}`,
-            params: Object.keys(params).length > 0 ? params : undefined,
-            features: Object.keys(features).length > 0 ? features : undefined,
+            params: mergedParams,
+            features: mergedFeatures,
             files: attachments.length > 0 ? attachments : undefined,
-            tool_ids: opts.tool,
-            terminal_id: terminalId,
+            tool_ids: mergedToolIds.length > 0 ? mergedToolIds : undefined,
+            filter_ids: defaults.filterIds.length > 0 ? defaults.filterIds : undefined,
+            skill_ids: defaults.skillIds.length > 0 ? defaults.skillIds : undefined,
+            terminal_id: defaults.terminalId,
+            variables: buildPromptVariables(sessionUser),
             background_tasks: !opts.chat && shouldPersist ? { title_generation: true } : undefined,
           },
           {
@@ -253,7 +280,9 @@ export function registerAskCommand(program: Command): void {
         for await (const evt of client.streamChatCompletion({
           model: modelId,
           messages: completionMessages,
-          params: Object.keys(params).length > 0 ? params : undefined,
+          model_item: modelMeta,
+          params: mergedParams,
+          variables: buildPromptVariables(sessionUser),
         })) {
           if (evt.type === 'delta') {
             content += evt.content;

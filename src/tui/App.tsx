@@ -16,6 +16,12 @@ import {
   toCompletionMessages,
   updateMessageNode,
 } from '../api/chatTree.js';
+import {
+  buildCompletionFeatures,
+  buildCompletionParams,
+  buildPromptVariables,
+  resolveModelDefaults,
+} from '../api/modelDefaults.js';
 import type {
   ChatAttachment,
   ChatFeatures,
@@ -24,7 +30,9 @@ import type {
   ChatTitleIdResponse,
   FolderItem,
   OpenWebUIModel,
+  ServerConfig,
   SessionUser,
+  UserSettings,
 } from '../api/types.js';
 import { loadConfig, removeProfile, updateActiveProfileFields } from '../config/store.js';
 import type { ResolvedConnection } from '../config/types.js';
@@ -101,6 +109,8 @@ export function App({
   const [sidebarSearch, setSidebarSearch] = useState('');
 
   const [user, setUser] = useState<SessionUser | null>(null);
+  const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null);
+  const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
   const [models, setModels] = useState<OpenWebUIModel[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>(
     initialModelId ?? connection.defaultModel,
@@ -111,6 +121,8 @@ export function App({
   const [chatParams, setChatParams] = useState<ChatParams>({});
   const [features, setFeatures] = useState<ChatFeatures>({});
   const [selectedToolIds, setSelectedToolIds] = useState<string[]>([]);
+  const [selectedFilterIds, setSelectedFilterIds] = useState<string[]>([]);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
 
   const [rootChats, setRootChats] = useState<ChatTitleIdResponse[]>([]);
@@ -194,26 +206,63 @@ export function App({
     }
   }, [client, sidebarFilter, sidebarSearch, flashNotice]);
 
+  const applyDefaultsForModel = useCallback(
+    (
+      modelId: string | undefined,
+      modelList: OpenWebUIModel[],
+      cfg: ServerConfig | null,
+      settings: UserSettings | null,
+    ) => {
+      const modelMeta = modelId ? modelList.find((m) => m.id === modelId) : undefined;
+      const defaults = resolveModelDefaults({
+        model: modelMeta,
+        serverConfig: cfg,
+        userSettings: settings,
+      });
+      setFeatures(defaults.features);
+      setSelectedToolIds(defaults.toolIds);
+      setSelectedFilterIds(defaults.filterIds);
+      setSelectedSkillIds(defaults.skillIds);
+    },
+    [],
+  );
+
   useEffect(() => {
     void (async () => {
       try {
-        const [sessionUser, modelList, userSettings] = await Promise.all([
+        const [sessionUser, modelList, settings, cfg] = await Promise.all([
           client.getSessionUser(),
           client.listModels(),
           client.getUserSettings().catch(() => null),
+          client.getConfig().catch(() => null),
         ]);
         setUser(sessionUser);
         setModels(modelList);
+        setUserSettings(settings);
+        setServerConfig(cfg);
 
-        if (!selectedModelId) {
-          const settingsModel = userSettings?.ui?.models?.[0];
-          const chosen = settingsModel ?? modelList[0]?.id;
-          if (chosen) {
-            setSelectedModelId(chosen);
+        let effectiveModelId = selectedModelId;
+        const hasValidSelected =
+          Boolean(effectiveModelId) &&
+          (modelList.length === 0 || modelList.some((m) => m.id === effectiveModelId));
+        if (!hasValidSelected && !initialModelId) {
+          const settingsModel = settings?.ui?.models?.[0];
+          const validSettingsModel =
+            settingsModel && modelList.some((m) => m.id === settingsModel)
+              ? settingsModel
+              : undefined;
+          effectiveModelId = validSettingsModel ?? modelList[0]?.id;
+          if (effectiveModelId) {
+            setSelectedModelId(effectiveModelId);
+          }
+        } else if (!effectiveModelId) {
+          effectiveModelId = modelList[0]?.id;
+          if (effectiveModelId) {
+            setSelectedModelId(effectiveModelId);
           }
         }
-        if (!systemPrompt && userSettings?.ui?.system) {
-          setSystemPrompt(userSettings.ui.system);
+        if (!systemPrompt && settings?.ui?.system) {
+          setSystemPrompt(settings.ui.system);
         }
 
         if (initialChatId) {
@@ -223,9 +272,15 @@ export function App({
           setActiveFolderId(loaded.folder_id ?? null);
           setChatObj(normalized);
           if (normalized.models?.[0]) {
-            setSelectedModelId(normalized.models[0]);
+            effectiveModelId = normalized.models[0];
+            setSelectedModelId(effectiveModelId);
+          }
+          if (normalized.params) {
+            setChatParams(normalized.params);
           }
         }
+
+        applyDefaultsForModel(effectiveModelId, modelList, cfg, settings);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401 && onSwitchAccount) {
           onSwitchAccount('Session expired or unauthorized. Please sign in again.');
@@ -248,18 +303,21 @@ export function App({
         setActiveChatId(res.id);
         setActiveFolderId(res.folder_id ?? null);
         setChatObj(normalized);
+        const loadedModelId = normalized.models?.[0] ?? selectedModelId;
         if (normalized.models?.[0]) {
           setSelectedModelId(normalized.models[0]);
         }
         if (normalized.system !== undefined) {
           setSystemPrompt(normalized.system);
         }
+        setChatParams(normalized.params ?? {});
+        applyDefaultsForModel(loadedModelId, models, serverConfig, userSettings);
         setFocus('composer');
       } catch (err) {
         flashNotice(err instanceof Error ? err.message : 'Failed to load chat');
       }
     },
-    [client, flashNotice],
+    [client, flashNotice, selectedModelId, models, serverConfig, userSettings, applyDefaultsForModel],
   );
 
   const startNewChat = useCallback(() => {
@@ -273,9 +331,19 @@ export function App({
       }),
     );
     setAttachments([]);
+    applyDefaultsForModel(selectedModelId, models, serverConfig, userSettings);
     setFocus('composer');
     flashNotice('Started new chat');
-  }, [selectedModelId, systemPrompt, chatParams, flashNotice]);
+  }, [
+    selectedModelId,
+    systemPrompt,
+    chatParams,
+    models,
+    serverConfig,
+    userSettings,
+    applyDefaultsForModel,
+    flashNotice,
+  ]);
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort();
@@ -351,9 +419,11 @@ export function App({
 
         const modelMeta = models.find((m) => m.id === modelId);
         const terminalId =
-          typeof modelMeta?.info?.meta?.terminalId === 'string'
+          typeof modelMeta?.info?.meta?.terminalId === 'string' && modelMeta.info.meta.terminalId
             ? modelMeta.info.meta.terminalId
             : undefined;
+        const effectiveParams = buildCompletionParams(chatParams, userSettings, modelMeta);
+        const effectiveFeatures = buildCompletionFeatures(features, modelMeta);
 
         let content = '';
         let reasoning = '';
@@ -367,12 +437,16 @@ export function App({
             chat_id: persistedChatId,
             id: assistantMessageId,
             user_message: userNode,
+            model_item: modelMeta,
             session_id: `owcli-${crypto.randomUUID()}`,
-            params: Object.keys(chatParams).length > 0 ? chatParams : undefined,
-            features: Object.keys(features).length > 0 ? features : undefined,
+            params: effectiveParams,
+            features: effectiveFeatures,
             files: attachments.length > 0 ? attachments : undefined,
             tool_ids: selectedToolIds.length > 0 ? selectedToolIds : undefined,
+            filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
+            skill_ids: selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
             terminal_id: terminalId,
+            variables: buildPromptVariables(user),
             background_tasks: !existingChatId ? { title_generation: true } : undefined,
           },
           {
@@ -459,11 +533,15 @@ export function App({
       client,
       activeFolderId,
       models,
+      user,
+      userSettings,
       systemPrompt,
       chatParams,
       features,
       attachments,
       selectedToolIds,
+      selectedFilterIds,
+      selectedSkillIds,
       flashNotice,
       refreshSidebar,
     ],
@@ -548,6 +626,7 @@ export function App({
           case '/model':
             if (arg) {
               setSelectedModelId(arg);
+              applyDefaultsForModel(arg, models, serverConfig, userSettings);
               void updateActiveProfileFields({ defaultModel: arg }).catch(() => {});
               flashNotice(`Model set to ${arg}`);
             } else {
@@ -662,6 +741,9 @@ export function App({
       selectedModelId,
       systemPrompt,
       attachments,
+      applyDefaultsForModel,
+      serverConfig,
+      userSettings,
       exportActiveChat,
       runCompletionOnChat,
     ],
@@ -766,6 +848,7 @@ export function App({
               height={modalHeight}
               onSelectModel={(modelId) => {
                 setSelectedModelId(modelId);
+                applyDefaultsForModel(modelId, models, serverConfig, userSettings);
                 void updateActiveProfileFields({ defaultModel: modelId }).catch(() => {});
                 flashNotice(`Model set to ${modelId}`);
               }}
@@ -823,6 +906,13 @@ export function App({
               client={client}
               features={features}
               selectedToolIds={selectedToolIds}
+              selectedModel={models.find((m) => m.id === selectedModelId)}
+              serverConfig={serverConfig}
+              functionCalling={
+                chatParams.function_calling ??
+                models.find((m) => m.id === selectedModelId)?.info?.params?.function_calling ??
+                'native'
+              }
               width={modalWidth}
               height={modalHeight}
               onToggleFeature={(k) =>
@@ -834,6 +924,12 @@ export function App({
                     ? prev.filter((id) => id !== toolId)
                     : [...prev, toolId],
                 )
+              }
+              onCycleFunctionCalling={() =>
+                setChatParams((prev) => ({
+                  ...prev,
+                  function_calling: prev.function_calling === 'legacy' ? 'native' : 'legacy',
+                }))
               }
               onClose={() => setModal(null)}
             />

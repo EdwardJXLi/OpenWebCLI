@@ -403,6 +403,7 @@ export class OpenWebUIClient {
 
     if (json && json.status === true) {
       let emptyTaskChecks = 0;
+      const resolvedCallIds = new Set<string>();
       while (!callbacks.signal?.aborted) {
         const [tasksRes, chatRes] = await Promise.all([
           this.getChatTasks(chatId).catch(() => ({ task_ids: [] as string[] })),
@@ -412,6 +413,30 @@ export class OpenWebUIClient {
         if (chatRes) {
           callbacks.onChatUpdate?.(chatRes);
           const msg = chatRes.chat?.history?.messages?.[targetMsgId];
+          const output = Array.isArray(msg?.output) ? msg.output : [];
+          const pendingCalls = output.filter(
+            (item) =>
+              item?.type === 'function_call' &&
+              item.status === 'pending' &&
+              item.name !== 'ask_user' &&
+              (item.call_id || item.id) &&
+              !resolvedCallIds.has(String(item.call_id || item.id)),
+          );
+
+          if (pendingCalls.length > 0 && payload.params?.tool_approval_mode === 'full') {
+            for (const call of pendingCalls) {
+              const cid = String(call.call_id || call.id);
+              resolvedCallIds.add(cid);
+              await this.resolveToolCall(chatId, targetMsgId, {
+                call_id: cid,
+                action: 'approve',
+              }).catch(() => {});
+            }
+            emptyTaskChecks = 0;
+            await new Promise((resolve) => setTimeout(resolve, pollMs));
+            continue;
+          }
+
           const activeTasks = tasksRes.task_ids?.length ?? 0;
           if (activeTasks === 0 && msg && msg.done !== false) {
             return { mode: 'persisted', chat: chatRes };
@@ -472,6 +497,25 @@ export class OpenWebUIClient {
     return this.request(`/api/tasks/chat/${encodeURIComponent(chatId)}/stop`, {
       method: 'POST',
     });
+  }
+
+  async resolveToolCall(
+    chatId: string,
+    messageId: string,
+    form: {
+      call_id: string;
+      action: 'approve' | 'reject' | 'answer';
+      answers?: unknown;
+      timed_out?: boolean;
+    },
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      `/api/v1/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/resolve`,
+      {
+        method: 'POST',
+        body: form,
+      },
+    );
   }
 
   // Chats CRUD & actions
@@ -817,6 +861,12 @@ export class OpenWebUIClient {
 
   // Tools
   async listTools(): Promise<ToolItem[]> {
-    return this.request('/api/v1/tools/');
+    const res = await this.request<ToolItem[] | { items?: ToolItem[]; data?: ToolItem[] }>(
+      '/api/v1/tools/',
+    );
+    if (Array.isArray(res)) {
+      return res;
+    }
+    return res.items ?? res.data ?? [];
   }
 }

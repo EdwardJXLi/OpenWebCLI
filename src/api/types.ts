@@ -73,6 +73,7 @@ export interface OpenWebUIModel {
   owned_by?: string;
   object?: string;
   created?: number;
+  direct?: boolean;
   info?: {
     id?: string;
     name?: string;
@@ -80,11 +81,18 @@ export interface OpenWebUIModel {
     meta?: {
       description?: string;
       capabilities?: Record<string, boolean>;
+      builtinTools?: Record<string, boolean>;
+      defaultFeatureIds?: string[];
+      defaultFilterIds?: string[];
+      toolIds?: string[];
+      skillIds?: string[];
+      terminalId?: string;
       tags?: Array<{ name: string }>;
       [key: string]: unknown;
     };
     params?: ChatParams & {
       system?: string;
+      function_calling?: 'native' | 'legacy' | 'default' | string;
       model_controls?: Record<string, unknown>;
     };
   };
@@ -102,6 +110,8 @@ export interface ChatParams {
   presence_penalty?: number;
   reasoning_effort?: string;
   stream_response?: boolean;
+  function_calling?: 'native' | 'legacy' | 'default' | string;
+  tool_approval_mode?: 'full' | 'auto' | 'ask' | string;
   system?: string;
   [key: string]: unknown;
 }
@@ -315,6 +325,7 @@ export interface ToolItem {
 }
 
 export interface ChatFeatures {
+  voice?: boolean;
   web_search?: boolean;
   image_generation?: boolean;
   code_interpreter?: boolean;
@@ -329,11 +340,15 @@ export interface ChatCompletionRequest {
   id?: string;
   session_id?: string;
   user_message?: ChatMessageNode;
+  model_item?: OpenWebUIModel;
   params?: ChatParams;
   features?: ChatFeatures;
   files?: ChatAttachment[];
   tool_ids?: string[];
+  filter_ids?: string[];
+  skill_ids?: string[];
   terminal_id?: string;
+  variables?: Record<string, string>;
   background_tasks?: {
     title_generation?: boolean;
     tags_generation?: boolean;

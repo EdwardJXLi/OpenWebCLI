@@ -42,7 +42,7 @@ export function ModelModal({
   const [refreshing, setRefreshing] = useState(false);
 
   const [draftSystem, setDraftSystem] = useState(systemPrompt);
-  const [paramField, setParamField] = useState<0 | 1 | 2>(0);
+  const [paramField, setParamField] = useState<0 | 1 | 2 | 3>(0);
   const [tempInput, setTempInput] = useState(
     params.temperature !== undefined ? String(params.temperature) : '',
   );
@@ -51,6 +51,9 @@ export function ModelModal({
   );
   const [topPInput, setTopPInput] = useState(
     params.top_p !== undefined ? String(params.top_p) : '',
+  );
+  const [fcInput, setFcInput] = useState(
+    params.function_calling ? String(params.function_calling) : '',
   );
 
   const filtered = useMemo(() => {
@@ -88,6 +91,13 @@ export function ModelModal({
     if (!Number.isNaN(tp)) nextParams.top_p = tp;
     else delete nextParams.top_p;
 
+    const fc = fcInput.trim().toLowerCase();
+    if (fc === 'native' || fc === 'legacy' || fc === 'default') {
+      nextParams.function_calling = fc;
+    } else if (!fc) {
+      delete nextParams.function_calling;
+    }
+
     onSaveSettings(draftSystem, nextParams);
     onClose();
   };
@@ -120,9 +130,9 @@ export function ModelModal({
       }
     } else if (tab === 'params') {
       if (key.upArrow) {
-        setParamField((f) => (f === 0 ? 2 : ((f - 1) as 0 | 1 | 2)));
+        setParamField((f) => (f === 0 ? 3 : ((f - 1) as 0 | 1 | 2 | 3)));
       } else if (key.downArrow) {
-        setParamField((f) => (f === 2 ? 0 : ((f + 1) as 0 | 1 | 2)));
+        setParamField((f) => (f === 3 ? 0 : ((f + 1) as 0 | 1 | 2 | 3)));
       }
     }
   });
@@ -245,6 +255,16 @@ export function ModelModal({
               onSubmit={saveAllParams}
               placeholder="default (e.g. 0.9)"
               focus={paramField === 2}
+            />
+          </Box>
+          <Box>
+            <Text color={paramField === 3 ? 'cyan' : 'white'}>Fn Calling:  </Text>
+            <TextInput
+              value={fcInput}
+              onChange={setFcInput}
+              onSubmit={saveAllParams}
+              placeholder="native or legacy (blank = model default)"
+              focus={paramField === 3}
             />
           </Box>
         </Box>
