@@ -1,14 +1,16 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
-import type { OpenWebUIClient } from '../api/client.js';
+import { ApiError, type OpenWebUIClient } from '../api/client.js';
 import {
   appendUserAndAssistant,
   createEditedUserBranch,
   createEmptyChat,
   createRegenerateBranch,
   getActiveBranch,
+  getMessageText,
   normalizeChatObject,
   switchBranch,
   toCompletionMessages,
@@ -24,34 +26,76 @@ import type {
   OpenWebUIModel,
   SessionUser,
 } from '../api/types.js';
-import { updateActiveProfileFields } from '../config/store.js';
+import { loadConfig, removeProfile, updateActiveProfileFields } from '../config/store.js';
 import type { ResolvedConnection } from '../config/types.js';
 import { ChatView } from './components/ChatView.js';
 import { Composer } from './components/Composer.js';
 import { Sidebar, type SidebarFilter } from './components/Sidebar.js';
 import { StatusBar } from './components/StatusBar.js';
+import { AuthProfilesModal } from './components/modals/AuthProfilesModal.js';
+import { ChatMetaModal } from './components/modals/ChatMetaModal.js';
+import {
+  CommandPaletteModal,
+  type PaletteCommand,
+} from './components/modals/CommandPaletteModal.js';
+import { FeaturesToolsModal } from './components/modals/FeaturesToolsModal.js';
+import { MemoriesModal } from './components/modals/MemoriesModal.js';
+import { ModelModal } from './components/modals/ModelModal.js';
+import { PromptsModal } from './components/modals/PromptsModal.js';
+import { RagModal } from './components/modals/RagModal.js';
 import { copyToClipboard } from './utils/clipboard.js';
 import { useTerminalSize } from './utils/useTerminalSize.js';
 
 export type FocusPane = 'composer' | 'sidebar' | 'chat';
+
+export type ActiveModal =
+  | null
+  | { kind: 'palette' }
+  | { kind: 'model'; tab: 'models' | 'system' | 'params' }
+  | { kind: 'rag'; tab: 'upload' | 'files' | 'knowledge' }
+  | { kind: 'prompts' }
+  | { kind: 'memories' }
+  | { kind: 'features' }
+  | { kind: 'meta'; targetChatId?: string; tab?: 'tags' | 'folder' }
+  | { kind: 'auth' };
 
 export interface AppProps {
   client: OpenWebUIClient;
   connection: ResolvedConnection;
   initialChatId?: string;
   initialModelId?: string;
+  onSwitchAccount?: (errorMessage?: string) => void;
 }
+
+const PALETTE_COMMANDS: PaletteCommand[] = [
+  { id: 'new_chat', label: 'New Chat', shortcut: 'Ctrl+N' },
+  { id: 'models', label: 'Select Model', shortcut: 'Ctrl+M' },
+  { id: 'system', label: 'Edit System Prompt', shortcut: '/system' },
+  { id: 'params', label: 'Edit Model Parameters', shortcut: '/params' },
+  { id: 'rag', label: 'Attach Files & Knowledge Bases (RAG)', shortcut: '/knowledge' },
+  { id: 'prompts', label: 'Insert Prompt Template', shortcut: '/prompt' },
+  { id: 'memories', label: 'Manage Memories', shortcut: '/memories' },
+  { id: 'features', label: 'Toggle Features & Server Tools', shortcut: '/tools' },
+  { id: 'meta', label: 'Chat Tags & Folder', shortcut: '/tags' },
+  { id: 'toggle_sidebar', label: 'Toggle Sidebar', shortcut: 'Ctrl+B' },
+  { id: 'export', label: 'Export Active Chat to Markdown', shortcut: '/export' },
+  { id: 'auth', label: 'Account, Profiles & OIDC Info', shortcut: '/auth' },
+  { id: 'logout', label: 'Sign Out and Remove Active Profile', shortcut: '/logout' },
+  { id: 'quit', label: 'Quit owcli', shortcut: '/quit' },
+];
 
 export function App({
   client,
   connection,
   initialChatId,
   initialModelId,
+  onSwitchAccount,
 }: AppProps): React.JSX.Element {
   const { exit } = useApp();
   const { columns, rows } = useTerminalSize();
 
   const [focus, setFocus] = useState<FocusPane>('composer');
+  const [modal, setModal] = useState<ActiveModal>(null);
   const [sidebarVisible, setSidebarVisible] = useState(columns >= 90);
   const [sidebarFilter, setSidebarFilter] = useState<SidebarFilter>('all');
   const [sidebarSearch, setSidebarSearch] = useState('');
@@ -69,9 +113,14 @@ export function App({
   const [selectedToolIds, setSelectedToolIds] = useState<string[]>([]);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
 
-  const [chats, setChats] = useState<ChatTitleIdResponse[]>([]);
+  const [rootChats, setRootChats] = useState<ChatTitleIdResponse[]>([]);
+  const [pinnedChats, setPinnedChats] = useState<ChatTitleIdResponse[]>([]);
+  const [archivedChats, setArchivedChats] = useState<ChatTitleIdResponse[]>([]);
   const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [folderChats, setFolderChats] = useState<Record<string, ChatTitleIdResponse[]>>({});
+
   const [activeChatId, setActiveChatId] = useState<string | undefined>(initialChatId);
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [chatObj, setChatObj] = useState<ChatObject>(() =>
     createEmptyChat({ model: initialModelId ?? connection.defaultModel }),
   );
@@ -86,20 +135,61 @@ export function App({
     setNotice(msg);
   }, []);
 
+  const refreshModels = useCallback(async () => {
+    try {
+      const modelList = await client.listModels();
+      setModels(modelList);
+      setSelectedModelId((prev) => prev ?? modelList[0]?.id);
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Failed to load models');
+    }
+  }, [client, flashNotice]);
+
   const refreshSidebar = useCallback(async () => {
     try {
-      const [list, folderList] = await Promise.all([
-        sidebarSearch.trim()
-          ? client.searchChats(sidebarSearch.trim())
-          : sidebarFilter === 'pinned'
-            ? client.listPinnedChats()
-            : sidebarFilter === 'archived'
-              ? client.listArchivedChats()
-              : client.listChats(1),
+      if (sidebarSearch.trim()) {
+        const results = await client.searchChats(sidebarSearch.trim());
+        setRootChats(results);
+        return;
+      }
+
+      if (sidebarFilter === 'archived') {
+        const archived = await client.listArchivedChats(1);
+        setArchivedChats(archived);
+        return;
+      }
+
+      if (sidebarFilter === 'pinned') {
+        const pinned = await client.listPinnedChats();
+        setPinnedChats(pinned);
+        return;
+      }
+
+      const [chatsRes, pinnedRes, folderList] = await Promise.all([
+        client.listChats(undefined, { includeFolders: false, includePinned: false }),
+        client.listPinnedChats().catch(() => [] as ChatTitleIdResponse[]),
         client.listFolders().catch(() => [] as FolderItem[]),
       ]);
-      setChats(list);
+
+      setRootChats(chatsRes);
+      setPinnedChats(pinnedRes);
       setFolders(folderList);
+
+      if (folderList.length > 0) {
+        const entries = await Promise.all(
+          folderList.map(async (f) => {
+            try {
+              const items = await client.listAllFolderChats(f.id);
+              return [f.id, items] as const;
+            } catch {
+              return [f.id, [] as ChatTitleIdResponse[]] as const;
+            }
+          }),
+        );
+        setFolderChats(Object.fromEntries(entries));
+      } else {
+        setFolderChats({});
+      }
     } catch (err) {
       flashNotice(err instanceof Error ? err.message : 'Failed to load chats');
     }
@@ -131,12 +221,17 @@ export function App({
           const loaded = await client.getChat(initialChatId);
           const normalized = normalizeChatObject(loaded.chat);
           setActiveChatId(loaded.id);
+          setActiveFolderId(loaded.folder_id ?? null);
           setChatObj(normalized);
           if (normalized.models?.[0]) {
             setSelectedModelId(normalized.models[0]);
           }
         }
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401 && onSwitchAccount) {
+          onSwitchAccount('Session expired or unauthorized. Please sign in again.');
+          return;
+        }
         flashNotice(err instanceof Error ? err.message : 'Failed to connect to OpenWebUI');
       }
     })();
@@ -152,6 +247,7 @@ export function App({
         const res = await client.getChat(chatId);
         const normalized = normalizeChatObject(res.chat);
         setActiveChatId(res.id);
+        setActiveFolderId(res.folder_id ?? null);
         setChatObj(normalized);
         if (normalized.models?.[0]) {
           setSelectedModelId(normalized.models[0]);
@@ -169,6 +265,7 @@ export function App({
 
   const startNewChat = useCallback(() => {
     setActiveChatId(undefined);
+    setActiveFolderId(null);
     setChatObj(
       createEmptyChat({
         model: selectedModelId,
@@ -191,6 +288,33 @@ export function App({
     flashNotice('Generation stopped');
   }, [activeChatId, client, flashNotice]);
 
+  const exportActiveChat = useCallback(
+    async (targetPath?: string) => {
+      const branch = getActiveBranch(chatObj);
+      const md = [
+        `# ${chatObj.title}\n`,
+        ...branch.map((m) => `## ${m.role}\n\n${getMessageText(m)}\n`),
+      ].join('\n');
+      const outPath = targetPath || `owcli-chat-${activeChatId ?? 'draft'}.md`;
+      await fs.writeFile(outPath, md, 'utf8');
+      flashNotice(`Exported to ${outPath}`);
+    },
+    [chatObj, activeChatId, flashNotice],
+  );
+
+  const handleLogout = useCallback(async () => {
+    await client.signout().catch(() => {});
+    const cfg = await loadConfig().catch(() => null);
+    if (cfg?.profiles[connection.profileName]) {
+      await removeProfile(connection.profileName).catch(() => {});
+    }
+    if (onSwitchAccount) {
+      onSwitchAccount();
+    } else {
+      exit();
+    }
+  }, [client, connection.profileName, onSwitchAccount, exit]);
+
   const runCompletionOnChat = useCallback(
     async (
       nextChat: ChatObject,
@@ -206,13 +330,19 @@ export function App({
       let persistedChatId = existingChatId;
 
       try {
-        if (persistedChatId) {
-          await client.updateChat(persistedChatId, workingChat);
-        } else {
-          const created = await client.createChat(workingChat);
+        if (!persistedChatId) {
+          const created = await client.createChat(workingChat, {
+            folder_id: activeFolderId,
+          });
           persistedChatId = created.id;
+          workingChat = { ...workingChat, id: created.id };
           setActiveChatId(created.id);
         }
+
+        const assistantNode = workingChat.history.messages[assistantMessageId];
+        const userNode = assistantNode?.parentId
+          ? workingChat.history.messages[assistantNode.parentId]
+          : undefined;
 
         const branch = getActiveBranch(workingChat);
         const completionMessages = toCompletionMessages(
@@ -220,76 +350,100 @@ export function App({
           systemPrompt || workingChat.system,
         );
 
+        const modelMeta = models.find((m) => m.id === modelId);
+        const terminalId =
+          typeof modelMeta?.info?.meta?.terminalId === 'string'
+            ? modelMeta.info.meta.terminalId
+            : undefined;
+
         let content = '';
         let reasoning = '';
         let usage: Record<string, number> | undefined;
         let sources: unknown[] | undefined;
 
-        for await (const evt of client.streamChatCompletion(
+        const result = await client.runPersistedChatCompletion(
           {
             model: modelId,
             messages: completionMessages,
             chat_id: persistedChatId,
             id: assistantMessageId,
+            user_message: userNode,
+            session_id: `owcli-${crypto.randomUUID()}`,
             params: Object.keys(chatParams).length > 0 ? chatParams : undefined,
             features: Object.keys(features).length > 0 ? features : undefined,
             files: attachments.length > 0 ? attachments : undefined,
             tool_ids: selectedToolIds.length > 0 ? selectedToolIds : undefined,
+            terminal_id: terminalId,
             background_tasks: !existingChatId ? { title_generation: true } : undefined,
           },
-          controller.signal,
-        )) {
-          if (evt.type === 'delta') {
-            content += evt.content;
-            workingChat = updateMessageNode(workingChat, assistantMessageId, { content });
-            setChatObj(workingChat);
-          } else if (evt.type === 'reasoning') {
-            reasoning += evt.content;
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
-              reasoning_content: reasoning,
-            });
-            setChatObj(workingChat);
-          } else if (evt.type === 'sources') {
-            sources = evt.sources;
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
-              sources: evt.sources,
-            });
-            setChatObj(workingChat);
-          } else if (evt.type === 'status') {
-            const existingNode = workingChat.history.messages[assistantMessageId];
-            const history = [...(existingNode?.statusHistory ?? []), evt.status];
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
-              statusHistory: history,
-            });
-            setChatObj(workingChat);
-          } else if (evt.type === 'usage') {
-            usage = evt.usage as Record<string, number>;
-          } else if (evt.type === 'error') {
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
-              error: { content: evt.message },
-              done: true,
-            });
-            setChatObj(workingChat);
-            flashNotice(evt.message);
-          }
-        }
+          {
+            signal: controller.signal,
+            onChatUpdate: (updated) => {
+              setChatObj(normalizeChatObject(updated.chat));
+            },
+            onStreamEvent: (evt) => {
+              if (evt.type === 'delta') {
+                content += evt.content;
+                workingChat = updateMessageNode(workingChat, assistantMessageId, { content });
+                setChatObj(workingChat);
+              } else if (evt.type === 'reasoning') {
+                reasoning += evt.content;
+                workingChat = updateMessageNode(workingChat, assistantMessageId, {
+                  reasoning_content: reasoning,
+                });
+                setChatObj(workingChat);
+              } else if (evt.type === 'sources') {
+                sources = evt.sources;
+                workingChat = updateMessageNode(workingChat, assistantMessageId, {
+                  sources: evt.sources,
+                });
+                setChatObj(workingChat);
+              } else if (evt.type === 'status') {
+                const existingNode = workingChat.history.messages[assistantMessageId];
+                const history = [...(existingNode?.statusHistory ?? []), evt.status];
+                workingChat = updateMessageNode(workingChat, assistantMessageId, {
+                  statusHistory: history,
+                });
+                setChatObj(workingChat);
+              } else if (evt.type === 'usage') {
+                usage = evt.usage as Record<string, number>;
+              } else if (evt.type === 'error') {
+                workingChat = updateMessageNode(workingChat, assistantMessageId, {
+                  error: { content: evt.message },
+                  done: true,
+                });
+                setChatObj(workingChat);
+                flashNotice(evt.message);
+              }
+            },
+          },
+        );
 
-        workingChat = updateMessageNode(workingChat, assistantMessageId, {
-          content,
-          reasoning_content: reasoning || undefined,
-          sources: sources as never,
-          usage,
-          done: true,
-        });
-        setChatObj(workingChat);
-
-        if (persistedChatId) {
-          await client.updateChat(persistedChatId, workingChat);
+        if (result.mode === 'persisted') {
+          setChatObj(normalizeChatObject(result.chat.chat));
           void refreshSidebar();
+        } else {
+          workingChat = updateMessageNode(workingChat, assistantMessageId, {
+            content,
+            reasoning_content: reasoning || undefined,
+            sources: sources as never,
+            usage,
+            done: true,
+          });
+          setChatObj(workingChat);
+          if (persistedChatId) {
+            await client.updateChat(persistedChatId, workingChat);
+            void refreshSidebar();
+          }
         }
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
-          const message = err instanceof Error ? err.message : 'Completion failed';
+          const message =
+            err instanceof ApiError
+              ? `${err.status}: ${err.detail}`
+              : err instanceof Error
+                ? err.message
+                : 'Completion failed';
           workingChat = updateMessageNode(workingChat, assistantMessageId, {
             error: { content: message },
             done: true,
@@ -304,6 +458,8 @@ export function App({
     },
     [
       client,
+      activeFolderId,
+      models,
       systemPrompt,
       chatParams,
       features,
@@ -312,6 +468,57 @@ export function App({
       flashNotice,
       refreshSidebar,
     ],
+  );
+
+  const handlePaletteAction = useCallback(
+    (actionId: string) => {
+      setModal(null);
+      switch (actionId) {
+        case 'new_chat':
+          startNewChat();
+          break;
+        case 'models':
+          setModal({ kind: 'model', tab: 'models' });
+          break;
+        case 'system':
+          setModal({ kind: 'model', tab: 'system' });
+          break;
+        case 'params':
+          setModal({ kind: 'model', tab: 'params' });
+          break;
+        case 'rag':
+          setModal({ kind: 'rag', tab: 'knowledge' });
+          break;
+        case 'prompts':
+          setModal({ kind: 'prompts' });
+          break;
+        case 'memories':
+          setModal({ kind: 'memories' });
+          break;
+        case 'features':
+          setModal({ kind: 'features' });
+          break;
+        case 'meta':
+          setModal({ kind: 'meta' });
+          break;
+        case 'auth':
+          setModal({ kind: 'auth' });
+          break;
+        case 'logout':
+          void handleLogout();
+          break;
+        case 'toggle_sidebar':
+          setSidebarVisible((v) => !v);
+          break;
+        case 'export':
+          void exportActiveChat();
+          break;
+        case 'quit':
+          exit();
+          break;
+      }
+    },
+    [startNewChat, exportActiveChat, exit],
   );
 
   const handleSendMessage = useCallback(
@@ -336,7 +543,7 @@ export function App({
             return;
           case '/help':
             flashNotice(
-              'Commands: /new, /model <id>, /system <text>, /attach <path>, /clear-attachments, /export [file], /quit',
+              'Shortcuts: Ctrl+K palette | Ctrl+M models | Ctrl+B sidebar | Ctrl+N new | Tab focus | Esc stop',
             );
             return;
           case '/model':
@@ -345,16 +552,23 @@ export function App({
               void updateActiveProfileFields({ defaultModel: arg }).catch(() => {});
               flashNotice(`Model set to ${arg}`);
             } else {
-              flashNotice(`Available models: ${models.map((m) => m.id).slice(0, 5).join(', ')}`);
+              setModal({ kind: 'model', tab: 'models' });
             }
             return;
           case '/system':
-            setSystemPrompt(arg);
-            flashNotice(arg ? 'Updated system prompt' : 'Cleared system prompt');
+            if (arg) {
+              setSystemPrompt(arg);
+              flashNotice('Updated system prompt');
+            } else {
+              setModal({ kind: 'model', tab: 'system' });
+            }
+            return;
+          case '/params':
+            setModal({ kind: 'model', tab: 'params' });
             return;
           case '/attach':
             if (!arg) {
-              flashNotice('Usage: /attach <file-path>');
+              setModal({ kind: 'rag', tab: 'upload' });
               return;
             }
             try {
@@ -374,30 +588,47 @@ export function App({
               flashNotice(err instanceof Error ? err.message : 'Upload failed');
             }
             return;
+          case '/knowledge':
+            setModal({ kind: 'rag', tab: 'knowledge' });
+            return;
+          case '/prompt':
+            setModal({ kind: 'prompts' });
+            return;
+          case '/memories':
+            setModal({ kind: 'memories' });
+            return;
+          case '/tools':
+          case '/features':
+            setModal({ kind: 'features' });
+            return;
+          case '/tags':
+            setModal({ kind: 'meta', tab: 'tags' });
+            return;
+          case '/folder':
+            setModal({ kind: 'meta', tab: 'folder' });
+            return;
+          case '/auth':
+            setModal({ kind: 'auth' });
+            return;
+          case '/logout':
+            await handleLogout();
+            return;
           case '/clear-attachments':
             setAttachments([]);
             flashNotice('Cleared attachments');
             return;
-          case '/export': {
-            const branch = getActiveBranch(chatObj);
-            const md = [
-              `# ${chatObj.title}\n`,
-              ...branch.map((m) => `## ${m.role}\n\n${m.content}\n`),
-            ].join('\n');
-            const outPath = arg || `owcli-chat-${activeChatId ?? 'draft'}.md`;
-            await fs.writeFile(outPath, md, 'utf8');
-            flashNotice(`Exported to ${outPath}`);
+          case '/export':
+            await exportActiveChat(arg || undefined);
             return;
-          }
           default:
-            flashNotice(`Unknown command "${cmdName}". Try /help.`);
+            flashNotice(`Unknown command "${cmdName}". Try /help or Ctrl+K.`);
             return;
         }
       }
 
       const modelId = selectedModelId ?? models[0]?.id;
       if (!modelId) {
-        flashNotice('No model selected or available.');
+        flashNotice('No model selected or available. Press Ctrl+P to pick or refresh models.');
         return;
       }
 
@@ -432,45 +663,66 @@ export function App({
       selectedModelId,
       systemPrompt,
       attachments,
+      exportActiveChat,
       runCompletionOnChat,
     ],
   );
 
-  useInput((input, key) => {
-    if (key.escape && isStreaming) {
-      stopGeneration();
-      return;
-    }
-    if (key.tab) {
-      setFocus((prev) => {
-        if (prev === 'composer') return sidebarVisible ? 'sidebar' : 'chat';
-        if (prev === 'sidebar') return 'chat';
-        return 'composer';
-      });
-      return;
-    }
-    if (key.ctrl && input === 'b') {
-      setSidebarVisible((v) => {
-        const next = !v;
-        if (!next && focus === 'sidebar') {
-          setFocus('composer');
-        }
-        return next;
-      });
-      return;
-    }
-    if (key.ctrl && input === 'n') {
-      startNewChat();
-    }
-  });
+  useInput(
+    (input, key) => {
+      if (key.escape && isStreaming) {
+        stopGeneration();
+        return;
+      }
+      if (key.ctrl && input === 'k') {
+        setModal((m) => (m?.kind === 'palette' ? null : { kind: 'palette' }));
+        return;
+      }
+      if (
+        (key.ctrl && input === 'm') ||
+        (key.ctrl && input === 'p') ||
+        (key.meta && input === 'm')
+      ) {
+        setModal((m) =>
+          m?.kind === 'model' ? null : { kind: 'model', tab: 'models' },
+        );
+        return;
+      }
+      if (key.tab) {
+        setFocus((prev) => {
+          if (prev === 'composer') return sidebarVisible ? 'sidebar' : 'chat';
+          if (prev === 'sidebar') return 'chat';
+          return 'composer';
+        });
+        return;
+      }
+      if (key.ctrl && input === 'b') {
+        setSidebarVisible((v) => {
+          const next = !v;
+          if (!next && focus === 'sidebar') {
+            setFocus('composer');
+          }
+          return next;
+        });
+        return;
+      }
+      if (key.ctrl && input === 'n') {
+        startNewChat();
+      }
+    },
+    { isActive: modal === null },
+  );
 
   const activeBranch = useMemo(() => getActiveBranch(chatObj), [chatObj]);
   const statusHeight = 3;
   const noticeHeight = notice ? 1 : 0;
   const composerHeight = attachments.length > 0 || composerValue.startsWith('/') ? 5 : 4;
   const bodyHeight = Math.max(8, rows - statusHeight - composerHeight - noticeHeight);
-  const sidebarWidth = sidebarVisible ? Math.min(34, Math.max(24, Math.floor(columns * 0.27))) : 0;
+  const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(24, Math.floor(columns * 0.28))) : 0;
   const chatWidth = Math.max(30, columns - sidebarWidth);
+
+  const modalWidth = Math.min(84, Math.max(40, columns - 6));
+  const modalHeight = Math.min(24, Math.max(12, rows - 6));
 
   return (
     <Box flexDirection="column" width={columns} height={rows}>
@@ -487,106 +739,283 @@ export function App({
         width={columns}
       />
 
-      <Box flexDirection="row" height={bodyHeight} width={columns}>
-        {sidebarVisible && (
-          <Sidebar
-            chats={chats}
-            folders={folders}
-            activeChatId={activeChatId}
-            filter={sidebarFilter}
-            searchQuery={sidebarSearch}
-            focused={focus === 'sidebar'}
-            width={sidebarWidth}
-            height={bodyHeight}
-            onChangeFilter={setSidebarFilter}
-            onSearchChange={setSidebarSearch}
-            onSelectChat={(id) => void loadChat(id)}
-            onNewChat={startNewChat}
-            onPinChat={(id) => void client.togglePinChat(id).then(() => refreshSidebar())}
-            onArchiveChat={(id) => void client.toggleArchiveChat(id).then(() => refreshSidebar())}
-            onForkChat={(id) =>
-              void client.forkChat(id).then((forked) => {
-                void refreshSidebar();
-                void loadChat(forked.id);
-              })
-            }
-            onDeleteChat={(id) =>
-              void client.deleteChat(id).then(() => {
-                if (id === activeChatId) {
-                  startNewChat();
+      {modal ? (
+        <Box
+          flexGrow={1}
+          justifyContent="center"
+          alignItems="center"
+          width={columns}
+          height={bodyHeight + composerHeight}
+        >
+          {modal.kind === 'palette' && (
+            <CommandPaletteModal
+              commands={PALETTE_COMMANDS}
+              width={modalWidth}
+              height={modalHeight}
+              onSelect={handlePaletteAction}
+              onClose={() => setModal(null)}
+            />
+          )}
+          {modal.kind === 'model' && (
+            <ModelModal
+              models={models}
+              selectedModelId={selectedModelId}
+              systemPrompt={systemPrompt}
+              params={chatParams}
+              initialTab={modal.tab}
+              width={modalWidth}
+              height={modalHeight}
+              onSelectModel={(modelId) => {
+                setSelectedModelId(modelId);
+                void updateActiveProfileFields({ defaultModel: modelId }).catch(() => {});
+                flashNotice(`Model set to ${modelId}`);
+              }}
+              onSaveSettings={(nextSys, nextParams) => {
+                setSystemPrompt(nextSys);
+                setChatParams(nextParams);
+                flashNotice('Updated system prompt and parameters');
+              }}
+              onRefreshModels={refreshModels}
+              onClose={() => setModal(null)}
+            />
+          )}
+          {modal.kind === 'rag' && (
+            <RagModal
+              client={client}
+              attachments={attachments}
+              initialTab={modal.tab}
+              width={modalWidth}
+              height={modalHeight}
+              onToggleAttachment={(att) => {
+                setAttachments((prev) => {
+                  const exists = prev.some(
+                    (x) => x.type === att.type && x.id === att.id,
+                  );
+                  return exists
+                    ? prev.filter((x) => !(x.type === att.type && x.id === att.id))
+                    : [...prev, att];
+                });
+              }}
+              onClose={() => setModal(null)}
+            />
+          )}
+          {modal.kind === 'prompts' && (
+            <PromptsModal
+              client={client}
+              width={modalWidth}
+              height={modalHeight}
+              onApplyPrompt={(content) => {
+                setComposerValue((prev) => (prev ? `${prev}\n${content}` : content));
+                setFocus('composer');
+              }}
+              onClose={() => setModal(null)}
+            />
+          )}
+          {modal.kind === 'memories' && (
+            <MemoriesModal
+              client={client}
+              width={modalWidth}
+              height={modalHeight}
+              onClose={() => setModal(null)}
+            />
+          )}
+          {modal.kind === 'features' && (
+            <FeaturesToolsModal
+              client={client}
+              features={features}
+              selectedToolIds={selectedToolIds}
+              width={modalWidth}
+              height={modalHeight}
+              onToggleFeature={(k) =>
+                setFeatures((prev) => ({ ...prev, [k]: !prev[k] }))
+              }
+              onToggleTool={(toolId) =>
+                setSelectedToolIds((prev) =>
+                  prev.includes(toolId)
+                    ? prev.filter((id) => id !== toolId)
+                    : [...prev, toolId],
+                )
+              }
+              onClose={() => setModal(null)}
+            />
+          )}
+          {modal.kind === 'meta' && (
+            <ChatMetaModal
+              client={client}
+              chatId={modal.targetChatId ?? activeChatId}
+              folders={folders}
+              currentFolderId={activeFolderId}
+              initialTab={modal.tab}
+              width={modalWidth}
+              height={modalHeight}
+              onUpdated={() => void refreshSidebar()}
+              onClose={() => setModal(null)}
+            />
+          )}
+          {modal.kind === 'auth' && (
+            <AuthProfilesModal
+              client={client}
+              connection={connection}
+              user={user}
+              width={modalWidth}
+              height={modalHeight}
+              onOpenLogin={() => onSwitchAccount?.()}
+              onLogout={() => void handleLogout()}
+              onClose={() => setModal(null)}
+            />
+          )}
+        </Box>
+      ) : (
+        <>
+          <Box flexDirection="row" height={bodyHeight} width={columns}>
+            {sidebarVisible && (
+              <Sidebar
+                rootChats={rootChats}
+                pinnedChats={pinnedChats}
+                archivedChats={archivedChats}
+                folders={folders}
+                folderChats={folderChats}
+                activeChatId={activeChatId}
+                filter={sidebarFilter}
+                searchQuery={sidebarSearch}
+                focused={focus === 'sidebar'}
+                width={sidebarWidth}
+                height={bodyHeight}
+                onChangeFilter={setSidebarFilter}
+                onSearchChange={setSidebarSearch}
+                onSelectChat={(id) => void loadChat(id)}
+                onToggleFolder={(folder) => {
+                  const nextExpanded = !(folder.is_expanded ?? false);
+                  setFolders((prev) =>
+                    prev.map((f) =>
+                      f.id === folder.id ? { ...f, is_expanded: nextExpanded } : f,
+                    ),
+                  );
+                  void client
+                    .setFolderExpanded(folder.id, nextExpanded)
+                    .then(() => refreshSidebar())
+                    .catch(() => {});
+                }}
+                onCreateFolder={(name) => {
+                  void client
+                    .createFolder(name)
+                    .then(() => {
+                      flashNotice(`Created folder "${name}"`);
+                      return refreshSidebar();
+                    })
+                    .catch((err: unknown) =>
+                      flashNotice(err instanceof Error ? err.message : 'Create folder failed'),
+                    );
+                }}
+                onRenameFolder={(folderId, name) => {
+                  void client
+                    .renameFolder(folderId, name)
+                    .then(() => refreshSidebar())
+                    .catch((err: unknown) =>
+                      flashNotice(err instanceof Error ? err.message : 'Rename folder failed'),
+                    );
+                }}
+                onDeleteFolder={(folderId) => {
+                  void client
+                    .deleteFolder(folderId)
+                    .then(() => refreshSidebar())
+                    .catch((err: unknown) =>
+                      flashNotice(err instanceof Error ? err.message : 'Delete folder failed'),
+                    );
+                }}
+                onNewChat={startNewChat}
+                onPinChat={(id) => void client.togglePinChat(id).then(() => refreshSidebar())}
+                onArchiveChat={(id) =>
+                  void client.toggleArchiveChat(id).then(() => refreshSidebar())
                 }
-                void refreshSidebar();
-              })
-            }
-            onRenameChat={(id, newTitle) => {
-              void (async () => {
-                const current = await client.getChat(id);
-                const updated = normalizeChatObject({ ...current.chat, title: newTitle });
-                await client.updateChat(id, updated);
-                if (id === activeChatId) {
-                  setChatObj((prev) => ({ ...prev, title: newTitle }));
+                onForkChat={(id) =>
+                  void client.forkChat(id).then((forked) => {
+                    void refreshSidebar();
+                    void loadChat(forked.id);
+                  })
                 }
-                void refreshSidebar();
-              })();
-            }}
+                onDeleteChat={(id) =>
+                  void client.deleteChat(id).then(() => {
+                    if (id === activeChatId) {
+                      startNewChat();
+                    }
+                    void refreshSidebar();
+                  })
+                }
+                onRenameChat={(id, newTitle) => {
+                  void (async () => {
+                    const current = await client.getChat(id);
+                    const updated = normalizeChatObject({ ...current.chat, title: newTitle });
+                    await client.updateChat(id, updated);
+                    if (id === activeChatId) {
+                      setChatObj((prev) => ({ ...prev, title: newTitle }));
+                    }
+                    void refreshSidebar();
+                  })();
+                }}
+                onMoveChatFolder={(chatId) => {
+                  setModal({ kind: 'meta', targetChatId: chatId, tab: 'folder' });
+                }}
+              />
+            )}
+
+            <ChatView
+              chat={chatObj}
+              messages={activeBranch}
+              isStreaming={isStreaming}
+              focused={focus === 'chat'}
+              width={chatWidth}
+              height={bodyHeight}
+              onEditUserMessage={(msgId, newContent) => {
+                const modelId = selectedModelId ?? models[0]?.id;
+                if (!modelId) return;
+                const edited = createEditedUserBranch(chatObj, msgId, newContent, modelId);
+                setChatObj(edited.chat);
+                void runCompletionOnChat(
+                  edited.chat,
+                  activeChatId,
+                  edited.assistantMessageId,
+                  modelId,
+                );
+              }}
+              onRegenerateMessage={(assistantId) => {
+                const modelId = selectedModelId ?? models[0]?.id;
+                if (!modelId) return;
+                const regen = createRegenerateBranch(chatObj, assistantId, modelId);
+                setChatObj(regen.chat);
+                void runCompletionOnChat(
+                  regen.chat,
+                  activeChatId,
+                  regen.assistantMessageId,
+                  modelId,
+                );
+              }}
+              onSwitchBranch={(msgId, dir) => {
+                const switched = switchBranch(chatObj, msgId, dir);
+                setChatObj(switched);
+                if (activeChatId) {
+                  void client.updateChat(activeChatId, switched).catch(() => {});
+                }
+              }}
+              onCopyMessage={(content) => {
+                void copyToClipboard(content).then((ok) => {
+                  flashNotice(ok ? 'Copied message to clipboard' : 'Clipboard copy unavailable');
+                });
+              }}
+            />
+          </Box>
+
+          <Composer
+            value={composerValue}
+            onChange={setComposerValue}
+            onSubmit={(val) => void handleSendMessage(val)}
+            focused={focus === 'composer'}
+            isStreaming={isStreaming}
+            attachments={attachments}
+            width={columns}
           />
-        )}
-
-        <ChatView
-          chat={chatObj}
-          messages={activeBranch}
-          isStreaming={isStreaming}
-          focused={focus === 'chat'}
-          width={chatWidth}
-          height={bodyHeight}
-          onEditUserMessage={(msgId, newContent) => {
-            const modelId = selectedModelId ?? models[0]?.id;
-            if (!modelId) return;
-            const edited = createEditedUserBranch(chatObj, msgId, newContent, modelId);
-            setChatObj(edited.chat);
-            void runCompletionOnChat(
-              edited.chat,
-              activeChatId,
-              edited.assistantMessageId,
-              modelId,
-            );
-          }}
-          onRegenerateMessage={(assistantId) => {
-            const modelId = selectedModelId ?? models[0]?.id;
-            if (!modelId) return;
-            const regen = createRegenerateBranch(chatObj, assistantId, modelId);
-            setChatObj(regen.chat);
-            void runCompletionOnChat(
-              regen.chat,
-              activeChatId,
-              regen.assistantMessageId,
-              modelId,
-            );
-          }}
-          onSwitchBranch={(msgId, dir) => {
-            const switched = switchBranch(chatObj, msgId, dir);
-            setChatObj(switched);
-            if (activeChatId) {
-              void client.updateChat(activeChatId, switched).catch(() => {});
-            }
-          }}
-          onCopyMessage={(content) => {
-            void copyToClipboard(content).then((ok) => {
-              flashNotice(ok ? 'Copied message to clipboard' : 'Clipboard copy unavailable');
-            });
-          }}
-        />
-      </Box>
-
-      <Composer
-        value={composerValue}
-        onChange={setComposerValue}
-        onSubmit={(val) => void handleSendMessage(val)}
-        focused={focus === 'composer'}
-        isStreaming={isStreaming}
-        attachments={attachments}
-        width={columns}
-      />
+        </>
+      )}
 
       {notice && (
         <Box paddingX={1}>

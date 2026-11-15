@@ -5,9 +5,30 @@ import { TextInput } from './TextInput.js';
 
 export type SidebarFilter = 'all' | 'pinned' | 'archived';
 
+type SidebarRow =
+  | { kind: 'section'; id: string; label: string }
+  | {
+      kind: 'folder';
+      id: string;
+      folder: FolderItem;
+      depth: number;
+      expanded: boolean;
+      count: number;
+    }
+  | {
+      kind: 'chat';
+      id: string;
+      chat: ChatTitleIdResponse;
+      depth: number;
+      pinned?: boolean;
+    };
+
 export interface SidebarProps {
-  chats: ChatTitleIdResponse[];
+  rootChats: ChatTitleIdResponse[];
+  pinnedChats: ChatTitleIdResponse[];
+  archivedChats: ChatTitleIdResponse[];
   folders: FolderItem[];
+  folderChats: Record<string, ChatTitleIdResponse[]>;
   activeChatId?: string;
   filter: SidebarFilter;
   searchQuery: string;
@@ -17,17 +38,25 @@ export interface SidebarProps {
   onChangeFilter: (filter: SidebarFilter) => void;
   onSearchChange: (q: string) => void;
   onSelectChat: (chatId: string) => void;
+  onToggleFolder: (folder: FolderItem) => void;
+  onCreateFolder: (name: string) => void;
+  onRenameFolder: (folderId: string, name: string) => void;
+  onDeleteFolder: (folderId: string) => void;
   onNewChat: () => void;
   onPinChat: (chatId: string) => void;
   onArchiveChat: (chatId: string) => void;
   onForkChat: (chatId: string) => void;
   onDeleteChat: (chatId: string) => void;
   onRenameChat: (chatId: string, newTitle: string) => void;
+  onMoveChatFolder: (chatId: string) => void;
 }
 
 export function Sidebar({
-  chats,
+  rootChats,
+  pinnedChats,
+  archivedChats,
   folders,
+  folderChats,
   activeChatId,
   filter,
   searchQuery,
@@ -37,60 +66,203 @@ export function Sidebar({
   onChangeFilter,
   onSearchChange,
   onSelectChat,
+  onToggleFolder,
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
   onNewChat,
   onPinChat,
   onArchiveChat,
   onForkChat,
   onDeleteChat,
   onRenameChat,
+  onMoveChatFolder,
 }: SidebarProps): React.JSX.Element {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [searching, setSearching] = useState(false);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [renamingTarget, setRenamingTarget] = useState<{
+    kind: 'chat' | 'folder';
+    id: string;
+  } | null>(null);
   const [renameText, setRenameText] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{
+    kind: 'chat' | 'folder';
+    id: string;
+  } | null>(null);
 
-  const folderMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const f of folders) {
-      map.set(f.id, f.name);
+  const rows = useMemo<SidebarRow[]>(() => {
+    if (searchQuery.trim()) {
+      return rootChats.map((chat) => ({
+        kind: 'chat',
+        id: `search:${chat.id}`,
+        chat,
+        depth: 0,
+      }));
     }
-    return map;
-  }, [folders]);
 
-  const safeIndex = Math.min(selectedIndex, Math.max(0, chats.length - 1));
-  const selectedChat = chats[safeIndex];
+    if (filter === 'pinned') {
+      return pinnedChats.map((chat) => ({
+        kind: 'chat',
+        id: `pin:${chat.id}`,
+        chat,
+        depth: 0,
+        pinned: true,
+      }));
+    }
+
+    if (filter === 'archived') {
+      return archivedChats.map((chat) => ({
+        kind: 'chat',
+        id: `arch:${chat.id}`,
+        chat,
+        depth: 0,
+      }));
+    }
+
+    const out: SidebarRow[] = [];
+
+    if (pinnedChats.length > 0) {
+      out.push({ kind: 'section', id: 'sec:pinned', label: 'Pinned' });
+      for (const chat of pinnedChats) {
+        out.push({
+          kind: 'chat',
+          id: `pin:${chat.id}`,
+          chat,
+          depth: 0,
+          pinned: true,
+        });
+      }
+    }
+
+    const childrenByParent = new Map<string | null, FolderItem[]>();
+    for (const folder of folders) {
+      const pid = folder.parent_id ?? null;
+      const list = childrenByParent.get(pid) ?? [];
+      list.push(folder);
+      childrenByParent.set(pid, list);
+    }
+
+    const appendFolderTree = (parentId: string | null, depth: number) => {
+      const list = childrenByParent.get(parentId) ?? [];
+      for (const folder of list) {
+        const chatsInFolder = folderChats[folder.id] ?? [];
+        const expanded = folder.is_expanded ?? false;
+        out.push({
+          kind: 'folder',
+          id: `folder:${folder.id}`,
+          folder,
+          depth,
+          expanded,
+          count: chatsInFolder.length,
+        });
+        if (expanded) {
+          appendFolderTree(folder.id, depth + 1);
+          for (const chat of chatsInFolder) {
+            out.push({
+              kind: 'chat',
+              id: `fchat:${folder.id}:${chat.id}`,
+              chat,
+              depth: depth + 1,
+            });
+          }
+        }
+      }
+    };
+
+    if (folders.length > 0) {
+      out.push({ kind: 'section', id: 'sec:folders', label: 'Folders' });
+      appendFolderTree(null, 0);
+    }
+
+    if (rootChats.length > 0) {
+      if (pinnedChats.length > 0 || folders.length > 0) {
+        out.push({ kind: 'section', id: 'sec:chats', label: 'Chats' });
+      }
+      for (const chat of rootChats) {
+        out.push({
+          kind: 'chat',
+          id: `root:${chat.id}`,
+          chat,
+          depth: 0,
+        });
+      }
+    }
+
+    return out;
+  }, [filter, searchQuery, pinnedChats, archivedChats, folders, folderChats, rootChats]);
+
+  const selectableIndices = useMemo(
+    () =>
+      rows
+        .map((r, i) => (r.kind === 'section' ? -1 : i))
+        .filter((i) => i !== -1),
+    [rows],
+  );
+
+  const safeIndex = useMemo(() => {
+    if (rows.length === 0 || selectableIndices.length === 0) return 0;
+    const clamped = Math.min(selectedIndex, rows.length - 1);
+    if (rows[clamped]?.kind !== 'section') return clamped;
+    return selectableIndices[0] ?? 0;
+  }, [rows, selectableIndices, selectedIndex]);
+
+  const selectedRow = rows[safeIndex];
+
+  const moveSelection = (delta: 1 | -1) => {
+    if (selectableIndices.length === 0) return;
+    const pos = selectableIndices.indexOf(safeIndex);
+    const nextPos =
+      pos === -1
+        ? 0
+        : Math.max(0, Math.min(selectableIndices.length - 1, pos + delta));
+    setSelectedIndex(selectableIndices[nextPos]!);
+  };
 
   useInput(
     (input, key) => {
-      if (searching || renamingId) {
+      if (searching || renamingTarget || creatingFolder) {
         if (key.escape) {
           setSearching(false);
-          setRenamingId(null);
+          setRenamingTarget(null);
+          setCreatingFolder(false);
         }
         return;
       }
 
-      if (confirmDeleteId) {
+      if (confirmDelete) {
         if (input === 'y' || input === 'Y') {
-          onDeleteChat(confirmDeleteId);
-          setConfirmDeleteId(null);
+          if (confirmDelete.kind === 'chat') {
+            onDeleteChat(confirmDelete.id);
+          } else {
+            onDeleteFolder(confirmDelete.id);
+          }
+          setConfirmDelete(null);
         } else {
-          setConfirmDeleteId(null);
+          setConfirmDelete(null);
         }
         return;
       }
 
       if (key.upArrow || input === 'k') {
-        setSelectedIndex((i) => Math.max(0, i - 1));
+        moveSelection(-1);
         return;
       }
       if (key.downArrow || input === 'j') {
-        setSelectedIndex((i) => Math.min(Math.max(0, chats.length - 1), i + 1));
+        moveSelection(1);
         return;
       }
-      if (key.return && selectedChat) {
-        onSelectChat(selectedChat.id);
+      if (key.return && selectedRow) {
+        if (selectedRow.kind === 'folder') {
+          onToggleFolder(selectedRow.folder);
+        } else if (selectedRow.kind === 'chat') {
+          onSelectChat(selectedRow.chat.id);
+        }
+        return;
+      }
+      if ((key.rightArrow || key.leftArrow || input === ' ') && selectedRow?.kind === 'folder') {
+        onToggleFolder(selectedRow.folder);
         return;
       }
       if (input === '/') {
@@ -99,6 +271,11 @@ export function Sidebar({
       }
       if (input === 'n') {
         onNewChat();
+        return;
+      }
+      if (input === 'N') {
+        setNewFolderName('');
+        setCreatingFolder(true);
         return;
       }
       if (input === '1') {
@@ -116,30 +293,41 @@ export function Sidebar({
         setSelectedIndex(0);
         return;
       }
-      if (selectedChat) {
+      if (selectedRow?.kind === 'chat') {
+        const chatId = selectedRow.chat.id;
         if (input === 'p') {
-          onPinChat(selectedChat.id);
+          onPinChat(chatId);
         } else if (input === 'a') {
-          onArchiveChat(selectedChat.id);
+          onArchiveChat(chatId);
         } else if (input === 'f') {
-          onForkChat(selectedChat.id);
+          onForkChat(chatId);
+        } else if (input === 'm') {
+          onMoveChatFolder(chatId);
         } else if (input === 'd') {
-          setConfirmDeleteId(selectedChat.id);
+          setConfirmDelete({ kind: 'chat', id: chatId });
         } else if (input === 'r') {
-          setRenamingId(selectedChat.id);
-          setRenameText(selectedChat.title);
+          setRenamingTarget({ kind: 'chat', id: chatId });
+          setRenameText(selectedRow.chat.title);
+        }
+      } else if (selectedRow?.kind === 'folder') {
+        const folderId = selectedRow.folder.id;
+        if (input === 'd') {
+          setConfirmDelete({ kind: 'folder', id: folderId });
+        } else if (input === 'r') {
+          setRenamingTarget({ kind: 'folder', id: folderId });
+          setRenameText(selectedRow.folder.name);
         }
       }
     },
     { isActive: focused },
   );
 
-  const listViewport = Math.max(3, height - 7);
+  const listViewport = Math.max(3, height - (creatingFolder ? 8 : 7));
   const start = Math.max(
     0,
-    Math.min(safeIndex - Math.floor(listViewport / 2), chats.length - listViewport),
+    Math.min(safeIndex - Math.floor(listViewport / 2), rows.length - listViewport),
   );
-  const visible = chats.slice(start, start + listViewport);
+  const visible = rows.slice(start, start + listViewport);
 
   return (
     <Box
@@ -173,9 +361,25 @@ export function Sidebar({
               focus={searching && focused}
             />
           </Box>
+        ) : creatingFolder ? (
+          <Box>
+            <Text color="yellow">+Folder: </Text>
+            <TextInput
+              value={newFolderName}
+              onChange={setNewFolderName}
+              onSubmit={(val) => {
+                if (val.trim()) {
+                  onCreateFolder(val.trim());
+                }
+                setCreatingFolder(false);
+              }}
+              placeholder="Folder name"
+              focus={creatingFolder && focused}
+            />
+          </Box>
         ) : (
           <Text dimColor>
-            {searchQuery ? `Filter: "${searchQuery}" (/ to edit)` : '/ search  n new'}
+            {searchQuery ? `Filter: "${searchQuery}" (/ edit)` : '/ search  n chat  N folder'}
           </Text>
         )}
       </Box>
@@ -184,21 +388,56 @@ export function Sidebar({
         {visible.length === 0 ? (
           <Text dimColor>No chats</Text>
         ) : (
-          visible.map((chat, idx) => {
+          visible.map((row, idx) => {
             const actualIdx = start + idx;
             const isSelected = focused && actualIdx === safeIndex;
-            const isActive = chat.id === activeChatId;
-            const folderName = chat.folder_id ? folderMap.get(chat.folder_id) : undefined;
-            const prefix = `${chat.pinned ? '*' : ''}${isActive ? '> ' : '  '}`;
-            const label = folderName ? `[${folderName}] ${chat.title}` : chat.title;
-            const maxChars = Math.max(8, width - 6);
-            const clipped =
-              label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
+            const maxChars = Math.max(8, width - 5);
 
-            if (renamingId === chat.id) {
+            if (row.kind === 'section') {
               return (
-                <Box key={chat.id}>
-                  <Text color="yellow">Rename: </Text>
+                <Text key={row.id} dimColor bold>
+                  {row.label}
+                </Text>
+              );
+            }
+
+            if (row.kind === 'folder') {
+              if (renamingTarget?.kind === 'folder' && renamingTarget.id === row.folder.id) {
+                return (
+                  <Box key={row.id}>
+                    <Text color="yellow">Ren: </Text>
+                    <TextInput
+                      value={renameText}
+                      onChange={setRenameText}
+                      onSubmit={(val) => {
+                        if (val.trim()) {
+                          onRenameFolder(row.folder.id, val.trim());
+                        }
+                        setRenamingTarget(null);
+                      }}
+                      focus={focused}
+                    />
+                  </Box>
+                );
+              }
+              const indent = '  '.repeat(row.depth);
+              const arrow = row.expanded ? '▾' : '▸';
+              const label = `${indent}${arrow} [${row.folder.name}] (${row.count})`;
+              const clipped =
+                label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
+              return (
+                <Text key={row.id} inverse={isSelected} color="yellow" wrap="truncate">
+                  {clipped}
+                </Text>
+              );
+            }
+
+            const chat = row.chat;
+            const isActive = chat.id === activeChatId;
+            if (renamingTarget?.kind === 'chat' && renamingTarget.id === chat.id) {
+              return (
+                <Box key={row.id}>
+                  <Text color="yellow">Ren: </Text>
                   <TextInput
                     value={renameText}
                     onChange={setRenameText}
@@ -206,7 +445,7 @@ export function Sidebar({
                       if (val.trim()) {
                         onRenameChat(chat.id, val.trim());
                       }
-                      setRenamingId(null);
+                      setRenamingTarget(null);
                     }}
                     focus={focused}
                   />
@@ -214,14 +453,19 @@ export function Sidebar({
               );
             }
 
+            const indent = '  '.repeat(row.depth);
+            const prefix = `${indent}${row.pinned ? '*' : ''}${isActive ? '> ' : '  '}`;
+            const label = `${prefix}${chat.title}`;
+            const clipped =
+              label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
+
             return (
               <Text
-                key={chat.id}
+                key={row.id}
                 inverse={isSelected}
                 color={isActive ? 'cyan' : undefined}
                 wrap="truncate"
               >
-                {prefix}
                 {clipped}
               </Text>
             );
@@ -230,10 +474,12 @@ export function Sidebar({
       </Box>
 
       <Box>
-        {confirmDeleteId ? (
-          <Text color="red">Delete chat? (y/N)</Text>
+        {confirmDelete ? (
+          <Text color="red">
+            Delete {confirmDelete.kind}? (y/N)
+          </Text>
         ) : (
-          <Text dimColor>p:pin a:arch r:ren f:fork d:del</Text>
+          <Text dimColor>p:pin a:arch m:move r:ren d:del</Text>
         )}
       </Box>
     </Box>

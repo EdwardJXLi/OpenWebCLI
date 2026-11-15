@@ -1,0 +1,141 @@
+import React, { useEffect, useState } from 'react';
+import { Box, Text, useInput } from 'ink';
+import type { OpenWebUIClient } from '../../../api/client.js';
+import type { MemoryItem } from '../../../api/types.js';
+import { TextInput } from '../TextInput.js';
+import { ModalFrame } from './ModalFrame.js';
+
+export interface MemoriesModalProps {
+  client: OpenWebUIClient;
+  width: number;
+  height: number;
+  onClose: () => void;
+}
+
+export function MemoriesModal({
+  client,
+  width,
+  height,
+  onClose,
+}: MemoriesModalProps): React.JSX.Element {
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [idx, setIdx] = useState(0);
+  const [mode, setMode] = useState<'list' | 'add' | 'edit'>('list');
+  const [draft, setDraft] = useState('');
+  const [status, setStatus] = useState<string | null>(null);
+
+  const reload = async () => {
+    try {
+      setMemories(await client.listMemories());
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Failed to load memories');
+    }
+  };
+
+  useEffect(() => {
+    void reload();
+  }, []);
+
+  const safeIdx = Math.min(idx, Math.max(0, memories.length - 1));
+
+  useInput((input, key) => {
+    if (key.escape) {
+      if (mode !== 'list') {
+        setMode('list');
+        setDraft('');
+      } else {
+        onClose();
+      }
+      return;
+    }
+
+    if (mode !== 'list') {
+      return;
+    }
+
+    if (key.upArrow || input === 'k') {
+      setIdx((i) => Math.max(0, i - 1));
+    } else if (key.downArrow || input === 'j') {
+      setIdx((i) => Math.min(Math.max(0, memories.length - 1), i + 1));
+    } else if (input === 'a') {
+      setDraft('');
+      setMode('add');
+    } else if (input === 'e' && memories[safeIdx]) {
+      setDraft(memories[safeIdx]!.content);
+      setMode('edit');
+    } else if (input === 'd' && memories[safeIdx]) {
+      const target = memories[safeIdx]!;
+      void client
+        .deleteMemory(target.id)
+        .then(() => reload())
+        .catch((err: unknown) =>
+          setStatus(err instanceof Error ? err.message : 'Delete failed'),
+        );
+    }
+  });
+
+  const handleSubmit = async (val: string) => {
+    const trimmed = val.trim();
+    if (!trimmed) {
+      setMode('list');
+      return;
+    }
+    try {
+      if (mode === 'add') {
+        await client.addMemory(trimmed);
+      } else if (mode === 'edit' && memories[safeIdx]) {
+        await client.updateMemory(memories[safeIdx]!.id, trimmed);
+      }
+      setMode('list');
+      setDraft('');
+      await reload();
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Save failed');
+    }
+  };
+
+  const maxRows = Math.max(4, height - 8);
+  const start = Math.max(0, Math.min(safeIdx - Math.floor(maxRows / 2), memories.length - maxRows));
+
+  return (
+    <ModalFrame
+      title="User Memories"
+      footer="a:add  e:edit  d:delete  Esc:close"
+      width={width}
+      height={height}
+    >
+      {mode === 'list' ? (
+        memories.length === 0 ? (
+          <Text dimColor>No saved memories. Press "a" to add one.</Text>
+        ) : (
+          memories.slice(start, start + maxRows).map((m, i) => {
+            const active = start + i === safeIdx;
+            return (
+              <Text key={m.id} inverse={active} wrap="truncate-end">
+                {active ? '> ' : '  '}
+                {m.content}
+              </Text>
+            );
+          })
+        )
+      ) : (
+        <Box flexDirection="column" gap={1}>
+          <Text>{mode === 'add' ? 'New memory:' : 'Edit memory:'}</Text>
+          <Box borderStyle="round" borderColor="cyan" paddingX={1}>
+            <TextInput
+              value={draft}
+              onChange={setDraft}
+              onSubmit={(v) => void handleSubmit(v)}
+              focus
+            />
+          </Box>
+        </Box>
+      )}
+      {status && (
+        <Box marginTop={1}>
+          <Text color="yellow">{status}</Text>
+        </Box>
+      )}
+    </ModalFrame>
+  );
+}

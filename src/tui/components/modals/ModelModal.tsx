@@ -1,0 +1,254 @@
+import React, { useMemo, useState } from 'react';
+import { Box, Text, useInput } from 'ink';
+import type { ChatParams, OpenWebUIModel } from '../../../api/types.js';
+import { TextInput } from '../TextInput.js';
+import { ModalFrame } from './ModalFrame.js';
+
+export interface ModelModalProps {
+  models: OpenWebUIModel[];
+  selectedModelId?: string;
+  systemPrompt: string;
+  params: ChatParams;
+  initialTab?: 'models' | 'system' | 'params';
+  width: number;
+  height: number;
+  onSelectModel: (modelId: string) => void;
+  onSaveSettings: (systemPrompt: string, params: ChatParams) => void;
+  onRefreshModels?: () => Promise<void>;
+  onClose: () => void;
+}
+
+export function ModelModal({
+  models,
+  selectedModelId,
+  systemPrompt,
+  params,
+  initialTab = 'models',
+  width,
+  height,
+  onSelectModel,
+  onSaveSettings,
+  onRefreshModels,
+  onClose,
+}: ModelModalProps): React.JSX.Element {
+  const [tab, setTab] = useState<'models' | 'system' | 'params'>(initialTab);
+  const [query, setQuery] = useState('');
+  const [idx, setIdx] = useState(() => {
+    const initialIdx = selectedModelId
+      ? models.findIndex((m) => m.id === selectedModelId)
+      : 0;
+    return initialIdx >= 0 ? initialIdx : 0;
+  });
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [draftSystem, setDraftSystem] = useState(systemPrompt);
+  const [paramField, setParamField] = useState<0 | 1 | 2>(0);
+  const [tempInput, setTempInput] = useState(
+    params.temperature !== undefined ? String(params.temperature) : '',
+  );
+  const [maxTokensInput, setMaxTokensInput] = useState(
+    params.max_tokens !== undefined ? String(params.max_tokens) : '',
+  );
+  const [topPInput, setTopPInput] = useState(
+    params.top_p !== undefined ? String(params.top_p) : '',
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        (m.name ?? '').toLowerCase().includes(q) ||
+        (m.owned_by ?? '').toLowerCase().includes(q),
+    );
+  }, [models, query]);
+
+  const safeIdx = Math.min(idx, Math.max(0, filtered.length - 1));
+
+  const commitModelSelection = () => {
+    const chosen = filtered[safeIdx];
+    if (chosen) {
+      onSelectModel(chosen.id);
+      onClose();
+    }
+  };
+
+  const saveAllParams = () => {
+    const nextParams: ChatParams = { ...params };
+    const t = Number.parseFloat(tempInput);
+    if (!Number.isNaN(t)) nextParams.temperature = t;
+    else delete nextParams.temperature;
+
+    const mt = Number.parseInt(maxTokensInput, 10);
+    if (!Number.isNaN(mt)) nextParams.max_tokens = mt;
+    else delete nextParams.max_tokens;
+
+    const tp = Number.parseFloat(topPInput);
+    if (!Number.isNaN(tp)) nextParams.top_p = tp;
+    else delete nextParams.top_p;
+
+    onSaveSettings(draftSystem, nextParams);
+    onClose();
+  };
+
+  useInput((input, key) => {
+    if (key.escape) {
+      onClose();
+      return;
+    }
+    if (key.tab) {
+      setTab((prev) =>
+        prev === 'models' ? 'system' : prev === 'system' ? 'params' : 'models',
+      );
+      return;
+    }
+    if (tab === 'models') {
+      if (key.ctrl && input === 'r' && onRefreshModels && !refreshing) {
+        setRefreshing(true);
+        void onRefreshModels().finally(() => setRefreshing(false));
+        return;
+      }
+      if (key.upArrow) {
+        setIdx((i) => Math.max(0, i - 1));
+      } else if (key.downArrow) {
+        setIdx((i) => Math.min(Math.max(0, filtered.length - 1), i + 1));
+      } else if (key.pageUp) {
+        setIdx((i) => Math.max(0, i - 8));
+      } else if (key.pageDown) {
+        setIdx((i) => Math.min(Math.max(0, filtered.length - 1), i + 8));
+      }
+    } else if (tab === 'params') {
+      if (key.upArrow) {
+        setParamField((f) => (f === 0 ? 2 : ((f - 1) as 0 | 1 | 2)));
+      } else if (key.downArrow) {
+        setParamField((f) => (f === 2 ? 0 : ((f + 1) as 0 | 1 | 2)));
+      }
+    }
+  });
+
+  const maxRows = Math.max(4, height - 9);
+  const start = Math.max(
+    0,
+    Math.min(safeIdx - Math.floor(maxRows / 2), filtered.length - maxRows),
+  );
+  const visible = filtered.slice(start, start + maxRows);
+
+  return (
+    <ModalFrame
+      title="Models & Parameters"
+      subtitle={refreshing ? 'Refreshing...' : 'Tab: switch tab  Ctrl+R: refresh'}
+      footer="Enter: select/save  ↑/↓: move  Tab: next tab  Esc: close"
+      width={width}
+      height={height}
+    >
+      <Box gap={2} marginBottom={1}>
+        <Text bold={tab === 'models'} color={tab === 'models' ? 'cyan' : 'gray'}>
+          [1] Models ({models.length})
+        </Text>
+        <Text bold={tab === 'system'} color={tab === 'system' ? 'cyan' : 'gray'}>
+          [2] System Prompt
+        </Text>
+        <Text bold={tab === 'params'} color={tab === 'params' ? 'cyan' : 'gray'}>
+          [3] Parameters
+        </Text>
+      </Box>
+
+      {tab === 'models' && (
+        <Box flexDirection="column">
+          <Box marginBottom={1}>
+            <Text color="yellow">Filter: </Text>
+            <TextInput
+              value={query}
+              onChange={(val) => {
+                setQuery(val);
+                setIdx(0);
+              }}
+              onSubmit={commitModelSelection}
+              placeholder="Type to filter models..."
+              focus
+            />
+          </Box>
+          {visible.length === 0 ? (
+            <Text dimColor>
+              {models.length === 0
+                ? 'No models loaded from server. Press Ctrl+R to refresh.'
+                : 'No matching models'}
+            </Text>
+          ) : (
+            visible.map((m, i) => {
+              const actual = start + i;
+              const isSelected = actual === safeIdx;
+              const isCurrent = m.id === selectedModelId;
+              const displayName =
+                m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id;
+              return (
+                <Text
+                  key={m.id}
+                  inverse={isSelected}
+                  color={isCurrent ? 'green' : undefined}
+                  wrap="truncate-end"
+                >
+                  {isCurrent ? '* ' : '  '}
+                  {displayName}
+                  {m.owned_by ? ` [${m.owned_by}]` : ''}
+                </Text>
+              );
+            })
+          )}
+        </Box>
+      )}
+
+      {tab === 'system' && (
+        <Box flexDirection="column" gap={1}>
+          <Text>System prompt for this chat (empty to clear):</Text>
+          <Box borderStyle="round" borderColor="cyan" paddingX={1}>
+            <TextInput
+              value={draftSystem}
+              onChange={setDraftSystem}
+              onSubmit={saveAllParams}
+              placeholder="You are a helpful assistant..."
+              focus
+            />
+          </Box>
+        </Box>
+      )}
+
+      {tab === 'params' && (
+        <Box flexDirection="column" gap={1}>
+          <Text dimColor>Use Up/Down to choose a field, Enter to save.</Text>
+          <Box>
+            <Text color={paramField === 0 ? 'cyan' : 'white'}>Temperature: </Text>
+            <TextInput
+              value={tempInput}
+              onChange={setTempInput}
+              onSubmit={saveAllParams}
+              placeholder="default (e.g. 0.7)"
+              focus={paramField === 0}
+            />
+          </Box>
+          <Box>
+            <Text color={paramField === 1 ? 'cyan' : 'white'}>Max tokens:  </Text>
+            <TextInput
+              value={maxTokensInput}
+              onChange={setMaxTokensInput}
+              onSubmit={saveAllParams}
+              placeholder="default (e.g. 2048)"
+              focus={paramField === 1}
+            />
+          </Box>
+          <Box>
+            <Text color={paramField === 2 ? 'cyan' : 'white'}>Top P:       </Text>
+            <TextInput
+              value={topPInput}
+              onChange={setTopPInput}
+              onSubmit={saveAllParams}
+              placeholder="default (e.g. 0.9)"
+              focus={paramField === 2}
+            />
+          </Box>
+        </Box>
+      )}
+    </ModalFrame>
+  );
+}

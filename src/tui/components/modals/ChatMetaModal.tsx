@@ -1,0 +1,203 @@
+import React, { useEffect, useState } from 'react';
+import { Box, Text, useInput } from 'ink';
+import type { OpenWebUIClient } from '../../../api/client.js';
+import type { FolderItem, TagItem } from '../../../api/types.js';
+import { TextInput } from '../TextInput.js';
+import { ModalFrame } from './ModalFrame.js';
+
+export interface ChatMetaModalProps {
+  client: OpenWebUIClient;
+  chatId?: string;
+  folders: FolderItem[];
+  currentFolderId?: string | null;
+  initialTab?: 'tags' | 'folder';
+  width: number;
+  height: number;
+  onUpdated: () => void;
+  onClose: () => void;
+}
+
+export function ChatMetaModal({
+  client,
+  chatId,
+  folders,
+  currentFolderId,
+  initialTab = 'tags',
+  width,
+  height,
+  onUpdated,
+  onClose,
+}: ChatMetaModalProps): React.JSX.Element {
+  const [tab, setTab] = useState<'tags' | 'folder'>(initialTab);
+  const [tags, setTags] = useState<TagItem[]>([]);
+  const [newTag, setNewTag] = useState('');
+  const [folderIdx, setFolderIdx] = useState(0);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!chatId) return;
+    void client
+      .getChatTags(chatId)
+      .then(setTags)
+      .catch(() => setTags([]));
+  }, [client, chatId]);
+
+  const folderOptions: Array<{ id: string | null; name: string }> = [
+    { id: null, name: '(No folder / root)' },
+    ...folders.map((f) => ({ id: f.id, name: f.name })),
+  ];
+  const safeFolderIdx = Math.min(folderIdx, Math.max(0, folderOptions.length - 1));
+
+  useInput((input, key) => {
+    if (key.escape) {
+      if (creatingFolder) {
+        setCreatingFolder(false);
+      } else {
+        onClose();
+      }
+      return;
+    }
+    if (key.tab) {
+      setTab((t) => (t === 'tags' ? 'folder' : 'tags'));
+      return;
+    }
+    if (tab === 'folder' && !creatingFolder && chatId) {
+      if (key.upArrow) {
+        setFolderIdx((i) => Math.max(0, i - 1));
+      } else if (key.downArrow) {
+        setFolderIdx((i) => Math.min(Math.max(0, folderOptions.length - 1), i + 1));
+      } else if (input === 'n') {
+        setCreatingFolder(true);
+      } else if (key.return) {
+        const chosen = folderOptions[safeFolderIdx];
+        if (chosen) {
+          void client
+            .moveChatToFolder(chatId, chosen.id)
+            .then(() => {
+              setStatus(`Moved to ${chosen.name}`);
+              onUpdated();
+            })
+            .catch((err: unknown) =>
+              setStatus(err instanceof Error ? err.message : 'Move failed'),
+            );
+        }
+      }
+    }
+  });
+
+  if (!chatId) {
+    return (
+      <ModalFrame title="Chat Tags & Folder" width={width} height={height}>
+        <Text dimColor>Send a message first to create the chat before tagging or moving it.</Text>
+      </ModalFrame>
+    );
+  }
+
+  return (
+    <ModalFrame
+      title="Chat Tags & Folder"
+      subtitle="Tab: switch tab"
+      footer={tab === 'folder' ? 'Enter: move  n: new folder  Esc: close' : 'Enter: add tag  Esc: close'}
+      width={width}
+      height={height}
+    >
+      <Box gap={2} marginBottom={1}>
+        <Text bold={tab === 'tags'} color={tab === 'tags' ? 'cyan' : 'gray'}>
+          [1] Tags ({tags.length})
+        </Text>
+        <Text bold={tab === 'folder'} color={tab === 'folder' ? 'cyan' : 'gray'}>
+          [2] Folder
+        </Text>
+      </Box>
+
+      {tab === 'tags' ? (
+        <Box flexDirection="column" gap={1}>
+          <Box gap={1}>
+            <Text>Tags:</Text>
+            {tags.length === 0 ? (
+              <Text dimColor>(none)</Text>
+            ) : (
+              tags.map((t) => (
+                <Text key={t.name} color="cyan">
+                  #{t.name}
+                </Text>
+              ))
+            )}
+          </Box>
+          <Box>
+            <Text color="yellow">Add tag: </Text>
+            <TextInput
+              value={newTag}
+              onChange={setNewTag}
+              onSubmit={(val) => {
+                const name = val.trim();
+                if (!name) return;
+                void client
+                  .addChatTag(chatId, name)
+                  .then((updated) => {
+                    setTags(updated);
+                    setNewTag('');
+                    onUpdated();
+                  })
+                  .catch((err: unknown) =>
+                    setStatus(err instanceof Error ? err.message : 'Failed to add tag'),
+                  );
+              }}
+              placeholder="tag-name"
+              focus
+            />
+          </Box>
+        </Box>
+      ) : creatingFolder ? (
+        <Box>
+          <Text color="yellow">New folder name: </Text>
+          <TextInput
+            value={newFolderName}
+            onChange={setNewFolderName}
+            onSubmit={(val) => {
+              const name = val.trim();
+              if (!name) {
+                setCreatingFolder(false);
+                return;
+              }
+              void client
+                .createFolder(name)
+                .then((created) => client.moveChatToFolder(chatId, created.id))
+                .then(() => {
+                  setCreatingFolder(false);
+                  setNewFolderName('');
+                  setStatus(`Created and moved to "${name}"`);
+                  onUpdated();
+                })
+                .catch((err: unknown) =>
+                  setStatus(err instanceof Error ? err.message : 'Failed to create folder'),
+                );
+            }}
+            focus
+          />
+        </Box>
+      ) : (
+        <Box flexDirection="column">
+          {folderOptions.map((f, i) => {
+            const active = i === safeFolderIdx;
+            const current = (currentFolderId ?? null) === f.id;
+            return (
+              <Text key={f.id ?? 'root'} inverse={active} color={current ? 'green' : undefined}>
+                {current ? '* ' : '  '}
+                {f.name}
+              </Text>
+            );
+          })}
+        </Box>
+      )}
+
+      {status && (
+        <Box marginTop={1}>
+          <Text color="yellow">{status}</Text>
+        </Box>
+      )}
+    </ModalFrame>
+  );
+}
