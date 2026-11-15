@@ -8,8 +8,9 @@ import { registerChatsCommand } from './cli/commands/chats.js';
 import { registerFilesCommand, registerKnowledgeCommand } from './cli/commands/files.js';
 import { registerMemoriesCommand } from './cli/commands/memories.js';
 import { registerModelsCommand } from './cli/commands/models.js';
-import { createClientFromOptions, type GlobalCliOptions } from './cli/context.js';
-import { App } from './tui/App.js';
+import type { GlobalCliOptions } from './cli/context.js';
+import { resolveConnection } from './config/store.js';
+import { Root } from './tui/Root.js';
 
 const program = new Command();
 
@@ -23,19 +24,30 @@ program
   .option('-c, --chat <id>', 'Open a specific chat ID in the TUI')
   .option('-m, --model <model>', 'Initial model ID for the TUI')
   .action(async (opts: GlobalCliOptions & { chat?: string; model?: string }) => {
-    const { client, connection } = await createClientFromOptions(opts, true);
+    const connection = await resolveConnection({
+      profile: opts.profile,
+      url: opts.url,
+      token: opts.token,
+    });
 
     if (process.stdout.isTTY) {
       process.stdout.write('\x1b[?1049h\x1b[H');
     }
 
     const instance = render(
-      <App
-        client={client}
-        connection={connection}
+      <Root
+        initialConnection={connection}
         initialChatId={opts.chat}
         initialModelId={opts.model}
+        initialProfile={opts.profile}
+        initialUrl={opts.url}
       />,
+      {
+        kittyKeyboard: {
+          mode: 'auto',
+          flags: ['disambiguateEscapeCodes', 'reportAlternateKeys'],
+        },
+      },
     );
 
     try {
