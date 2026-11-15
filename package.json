@@ -1,0 +1,38 @@
+{
+  "name": "openwebcli",
+  "version": "0.1.0",
+  "description": "Terminal client for OpenWebUI",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "owcli": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/index.js",
+    "dev": "tsx src/index.tsx",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/**/*.test.ts"
+  },
+  "dependencies": {
+    "chalk": "^5.6.2",
+    "commander": "^15.1.0",
+    "ink": "^8.0.0",
+    "marked": "^18.2.0",
+    "react": "^19.3.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.8.3"
+  }
+}
