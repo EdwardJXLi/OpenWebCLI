@@ -365,8 +365,11 @@ export function App({
       try {
         const res = await client.getChat(chatId);
         const normalized = normalizeChatObject(res.chat);
+        const folderIdFromSidebar = Object.entries(folderChats).find(([, items]) =>
+          items.some((item) => item.id === chatId),
+        )?.[0];
         setActiveChatId(res.id);
-        setActiveFolderId(res.folder_id ?? null);
+        setActiveFolderId(res.folder_id ?? folderIdFromSidebar ?? null);
         setChatObj(normalized);
         const loadedModelId = normalized.models?.[0] ?? selectedModelId;
         if (normalized.models?.[0]) {
@@ -392,6 +395,7 @@ export function App({
     [
       client,
       flashNotice,
+      folderChats,
       selectedModelId,
       models,
       serverConfig,
@@ -499,6 +503,9 @@ export function App({
           const created = await client.createChat(workingChat, {
             folder_id: activeFolderId,
           });
+          if (activeFolderId && created.folder_id !== activeFolderId) {
+            await client.moveChatToFolder(created.id, activeFolderId).catch(() => {});
+          }
           persistedChatId = created.id;
           workingChat = { ...workingChat, id: created.id };
           setActiveChatId(created.id);
@@ -867,6 +874,13 @@ export function App({
   );
 
   const activeBranch = useMemo(() => getActiveBranch(chatObj), [chatObj]);
+  const activeFolderName = useMemo(
+    () =>
+      activeFolderId
+        ? folders.find((folder) => folder.id === activeFolderId)?.name
+        : undefined,
+    [activeFolderId, folders],
+  );
   const statusHeight = 3;
   const noticeHeight = notice ? 1 : 0;
   const composerHeight = getComposerHeight(composerValue, attachments);
@@ -1050,6 +1064,7 @@ export function App({
         userName={user?.name}
         modelId={selectedModelId}
         chatTitle={chatObj.title}
+        folderName={activeFolderName}
         isStreaming={isStreaming}
         features={features}
         attachments={attachments}
@@ -1216,7 +1231,23 @@ export function App({
               height={modalHeight}
               originX={modalOriginX}
               originY={modalOriginY}
-              onUpdated={() => void refreshSidebar()}
+              onUpdated={(folderId, createdFolder) => {
+                if (createdFolder) {
+                  setFolders((prev) =>
+                    prev.some((folder) => folder.id === createdFolder.id)
+                      ? prev
+                      : [...prev, createdFolder],
+                  );
+                }
+                void refreshSidebar();
+                if (folderId === undefined) {
+                  return;
+                }
+                const targetChatId = modal.targetChatId ?? activeChatId;
+                if (targetChatId && targetChatId === activeChatId) {
+                  setActiveFolderId(folderId);
+                }
+              }}
               onClose={() => setModal(null)}
             />
           )}
@@ -1296,7 +1327,12 @@ export function App({
                 onDeleteFolder={(folderId) => {
                   void client
                     .deleteFolder(folderId)
-                    .then(() => refreshSidebar())
+                    .then(() => {
+                      if (activeFolderId === folderId) {
+                        setActiveFolderId(null);
+                      }
+                      return refreshSidebar();
+                    })
                     .catch((err: unknown) =>
                       flashNotice(err instanceof Error ? err.message : 'Delete folder failed'),
                     );

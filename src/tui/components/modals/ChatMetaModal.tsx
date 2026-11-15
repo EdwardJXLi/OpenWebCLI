@@ -16,7 +16,7 @@ export interface ChatMetaModalProps {
   height: number;
   originX?: number;
   originY?: number;
-  onUpdated: () => void;
+  onUpdated: (folderId?: string | null, createdFolder?: FolderItem) => void;
   onClose: () => void;
 }
 
@@ -61,7 +61,7 @@ export function ChatMetaModal({
       .moveChatToFolder(chatId, chosen.id)
       .then(() => {
         setStatus(`Moved to ${chosen.name}`);
-        onUpdated();
+        onUpdated(chosen.id);
       })
       .catch((err: unknown) =>
         setStatus(err instanceof Error ? err.message : 'Move failed'),
@@ -223,14 +223,18 @@ export function ChatMetaModal({
                   setCreatingFolder(false);
                   return;
                 }
+                let createdFolder: FolderItem | undefined;
                 void client
                   .createFolder(name)
-                  .then((created) => client.moveChatToFolder(chatId, created.id))
+                  .then((created) => {
+                    createdFolder = created;
+                    return client.moveChatToFolder(chatId, created.id);
+                  })
                   .then(() => {
                     setCreatingFolder(false);
                     setNewFolderName('');
                     setStatus(`Created and moved to "${name}"`);
-                    onUpdated();
+                    onUpdated(createdFolder?.id ?? null, createdFolder);
                   })
                   .catch((err: unknown) =>
                     setStatus(err instanceof Error ? err.message : 'Failed to create folder'),

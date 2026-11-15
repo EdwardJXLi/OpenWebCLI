@@ -93,35 +93,42 @@ program
       token: opts.token,
     });
 
-    if (process.stdout.isTTY) {
-      process.stdout.write('\x1b[?1000h\x1b[?1006h');
-    }
-
     const { stdin, cleanup } = createMouseFilteredStdin();
 
-    const instance = render(
-      <Root
-        initialConnection={connection}
-        initialChatId={opts.chat}
-        initialModelId={opts.model}
-        initialProfile={opts.profile}
-        initialUrl={opts.url}
-      />,
-      {
-        stdin,
-        alternateScreen: true,
-        incrementalRendering: true,
-        kittyKeyboard: {
-          mode: 'auto',
-          flags: ['disambiguateEscapeCodes', 'reportAlternateKeys'],
-        },
-      },
-    );
+    if (process.stdin.isTTY) {
+      process.stdin.setRawMode?.(true);
+    }
+
+    if (process.stdout.isTTY) {
+      process.stdout.write('\r\x1b[?1000h\x1b[?1006h');
+    }
 
     try {
+      const instance = render(
+        <Root
+          initialConnection={connection}
+          initialChatId={opts.chat}
+          initialModelId={opts.model}
+          initialProfile={opts.profile}
+          initialUrl={opts.url}
+        />,
+        {
+          stdin,
+          alternateScreen: true,
+          incrementalRendering: true,
+          kittyKeyboard: {
+            mode: 'auto',
+            flags: ['disambiguateEscapeCodes', 'reportAlternateKeys'],
+          },
+        },
+      );
+
       await instance.waitUntilExit();
     } finally {
       cleanup();
+      if (process.stdin.isTTY) {
+        process.stdin.setRawMode?.(false);
+      }
       if (process.stdout.isTTY) {
         process.stdout.write('\x1b[?1006l\x1b[?1000l');
       }

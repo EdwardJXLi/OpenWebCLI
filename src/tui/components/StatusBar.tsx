@@ -8,11 +8,16 @@ export interface StatusBarProps {
   userName?: string;
   modelId?: string;
   chatTitle: string;
+  folderName?: string;
   isStreaming: boolean;
   features: ChatFeatures;
   attachments: ChatAttachment[];
   selectedToolCount: number;
   width: number;
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text;
 }
 
 export function StatusBar({
@@ -21,6 +26,7 @@ export function StatusBar({
   userName,
   modelId,
   chatTitle,
+  folderName,
   isStreaming,
   features,
   attachments,
@@ -38,9 +44,13 @@ export function StatusBar({
   const innerWidth = Math.max(20, width - 4);
   const rightBudget = Math.min(Math.floor(innerWidth * 0.42), 46);
   const leftBudget = Math.max(12, innerWidth - rightBudget - 2);
-  const titleMax = Math.max(8, Math.floor(leftBudget * 0.4));
-  const clippedTitle =
-    chatTitle.length > titleMax ? `${chatTitle.slice(0, titleMax - 1)}…` : chatTitle;
+  const clippedFolder = folderName
+    ? clip(folderName, Math.max(8, Math.floor(leftBudget * 0.25)))
+    : undefined;
+  const clippedTitle = clip(
+    chatTitle,
+    Math.max(8, Math.floor(leftBudget * (clippedFolder ? 0.3 : 0.4))),
+  );
 
   const accountText = `${userName ? `${userName}@` : ''}${profileName} (${serverUrl.replace(/^https?:\/\//, '')})`;
 
@@ -63,6 +73,14 @@ export function StatusBar({
             {modelId ?? '(no model)'}
           </Text>
           <Text dimColor> │ </Text>
+          {clippedFolder && (
+            <>
+              <Text color="blue" bold>
+                {clippedFolder}
+              </Text>
+              <Text dimColor> / </Text>
+            </>
+          )}
           <Text color="white" bold>
             {clippedTitle}
           </Text>
