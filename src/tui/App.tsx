@@ -20,6 +20,7 @@ import {
   buildCompletionFeatures,
   buildCompletionParams,
   buildPromptVariables,
+  filterToolIds,
   resolveModelDefaults,
 } from '../api/modelDefaults.js';
 import type {
@@ -32,8 +33,10 @@ import type {
   OpenWebUIModel,
   ServerConfig,
   SessionUser,
+  ToolItem,
   UserSettings,
 } from '../api/types.js';
+import { openExternalUrl } from '../cli/oidc.js';
 import { loadConfig, removeProfile, updateActiveProfileFields } from '../config/store.js';
 import type { ResolvedConnection } from '../config/types.js';
 import { ChatView } from './components/ChatView.js';
@@ -113,6 +116,7 @@ export function App({
   const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null);
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
   const [models, setModels] = useState<OpenWebUIModel[]>([]);
+  const [tools, setTools] = useState<ToolItem[] | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>(
     initialModelId ?? connection.defaultModel,
   );
@@ -173,6 +177,37 @@ export function App({
     }
   }, [client, flashNotice]);
 
+  const refreshTools = useCallback(async () => {
+    try {
+      const toolList = await client.listTools();
+      setTools(toolList);
+      return toolList;
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Failed to load tools');
+      setTools((prev) => prev ?? []);
+      return [];
+    }
+  }, [client, flashNotice]);
+
+  const connectMcpTool = useCallback(
+    (tool: ToolItem) => {
+      const serverId = tool.id.split(':').at(-1) ?? '';
+      if (!serverId || !tool.id.startsWith('server:mcp:')) {
+        flashNotice('This tool server does not use browser authentication.');
+        return;
+      }
+      const authUrl = `${connection.url}/oauth/clients/${encodeURIComponent(
+        `mcp:${serverId}`,
+      )}/authorize`;
+      if (openExternalUrl(authUrl)) {
+        flashNotice('Complete sign-in in the browser, then press r to refresh tools.');
+      } else {
+        flashNotice(`Open this URL to authorize the MCP server: ${authUrl}`);
+      }
+    },
+    [connection.url, flashNotice],
+  );
+
   const refreshSidebar = useCallback(async () => {
     try {
       if (sidebarSearch.trim()) {
@@ -229,12 +264,16 @@ export function App({
       modelList: OpenWebUIModel[],
       cfg: ServerConfig | null,
       settings: UserSettings | null,
+      sessionUser: SessionUser | null,
+      toolList: ToolItem[] | null,
     ) => {
       const modelMeta = modelId ? modelList.find((m) => m.id === modelId) : undefined;
       const defaults = resolveModelDefaults({
         model: modelMeta,
         serverConfig: cfg,
         userSettings: settings,
+        user: sessionUser,
+        tools: toolList ?? undefined,
       });
       setFeatures(defaults.features);
       setSelectedToolIds(defaults.toolIds);
@@ -247,16 +286,18 @@ export function App({
   useEffect(() => {
     void (async () => {
       try {
-        const [sessionUser, modelList, settings, cfg] = await Promise.all([
+        const [sessionUser, modelList, settings, cfg, toolList] = await Promise.all([
           client.getSessionUser(),
           client.listModels(),
           client.getUserSettings().catch(() => null),
           client.getConfig().catch(() => null),
+          client.listTools().catch(() => null),
         ]);
         setUser(sessionUser);
         setModels(modelList);
         setUserSettings(settings);
         setServerConfig(cfg);
+        setTools(toolList);
 
         let effectiveModelId = selectedModelId;
         const hasValidSelected =
@@ -297,7 +338,14 @@ export function App({
           }
         }
 
-        applyDefaultsForModel(effectiveModelId, modelList, cfg, settings);
+        applyDefaultsForModel(
+          effectiveModelId,
+          modelList,
+          cfg,
+          settings,
+          sessionUser,
+          toolList,
+        );
       } catch (err) {
         if (err instanceof ApiError && err.status === 401 && onSwitchAccount) {
           onSwitchAccount('Session expired or unauthorized. Please sign in again.');
@@ -328,13 +376,30 @@ export function App({
           setSystemPrompt(normalized.system);
         }
         setChatParams(normalized.params ?? {});
-        applyDefaultsForModel(loadedModelId, models, serverConfig, userSettings);
+        applyDefaultsForModel(
+          loadedModelId,
+          models,
+          serverConfig,
+          userSettings,
+          user,
+          tools,
+        );
         setFocus('composer');
       } catch (err) {
         flashNotice(err instanceof Error ? err.message : 'Failed to load chat');
       }
     },
-    [client, flashNotice, selectedModelId, models, serverConfig, userSettings, applyDefaultsForModel],
+    [
+      client,
+      flashNotice,
+      selectedModelId,
+      models,
+      serverConfig,
+      userSettings,
+      user,
+      tools,
+      applyDefaultsForModel,
+    ],
   );
 
   const startNewChat = useCallback(() => {
@@ -348,7 +413,14 @@ export function App({
       }),
     );
     setAttachments([]);
-    applyDefaultsForModel(selectedModelId, models, serverConfig, userSettings);
+    applyDefaultsForModel(
+      selectedModelId,
+      models,
+      serverConfig,
+      userSettings,
+      user,
+      tools,
+    );
     setFocus('composer');
     flashNotice('Started new chat');
   }, [
@@ -358,6 +430,8 @@ export function App({
     models,
     serverConfig,
     userSettings,
+    user,
+    tools,
     applyDefaultsForModel,
     flashNotice,
   ]);
@@ -440,7 +514,15 @@ export function App({
             ? modelMeta.info.meta.terminalId
             : undefined;
         const effectiveParams = buildCompletionParams(chatParams, userSettings, modelMeta);
-        const effectiveFeatures = buildCompletionFeatures(features, modelMeta);
+        const effectiveFeatures = buildCompletionFeatures(features, modelMeta, {
+          serverConfig,
+          user,
+          terminalId,
+        });
+        const effectiveToolIds = filterToolIds(selectedToolIds, {
+          serverConfig,
+          tools: tools ?? undefined,
+        });
 
         let content = '';
         let reasoning = '';
@@ -459,7 +541,7 @@ export function App({
             params: effectiveParams,
             features: effectiveFeatures,
             files: attachments.length > 0 ? attachments : undefined,
-            tool_ids: selectedToolIds.length > 0 ? selectedToolIds : undefined,
+            tool_ids: effectiveToolIds.length > 0 ? effectiveToolIds : undefined,
             filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
             skill_ids: selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
             terminal_id: terminalId,
@@ -552,6 +634,8 @@ export function App({
       models,
       user,
       userSettings,
+      serverConfig,
+      tools,
       systemPrompt,
       chatParams,
       features,
@@ -643,7 +727,14 @@ export function App({
           case '/model':
             if (arg) {
               setSelectedModelId(arg);
-              applyDefaultsForModel(arg, models, serverConfig, userSettings);
+              applyDefaultsForModel(
+                arg,
+                models,
+                serverConfig,
+                userSettings,
+                user,
+                tools,
+              );
               void updateActiveProfileFields({ defaultModel: arg }).catch(() => {});
               flashNotice(`Model set to ${arg}`);
             } else {
@@ -761,6 +852,8 @@ export function App({
       applyDefaultsForModel,
       serverConfig,
       userSettings,
+      user,
+      tools,
       exportActiveChat,
       runCompletionOnChat,
     ],
@@ -989,7 +1082,14 @@ export function App({
               originY={modalOriginY}
               onSelectModel={(modelId) => {
                 setSelectedModelId(modelId);
-                applyDefaultsForModel(modelId, models, serverConfig, userSettings);
+                applyDefaultsForModel(
+                  modelId,
+                  models,
+                  serverConfig,
+                  userSettings,
+                  user,
+                  tools,
+                );
                 void updateActiveProfileFields({ defaultModel: modelId }).catch(() => {});
                 flashNotice(`Model set to ${modelId}`);
               }}
@@ -1050,22 +1150,24 @@ export function App({
           )}
           {modal.kind === 'features' && (
             <FeaturesToolsModal
-              client={client}
               features={features}
               selectedToolIds={selectedToolIds}
               selectedModel={models.find((m) => m.id === selectedModelId)}
               serverConfig={serverConfig}
-              functionCalling={
-                chatParams.function_calling ??
+              user={user}
+              userSettings={userSettings}
+              tools={tools}
+              functionCalling={chatParams.function_calling ?? 'default'}
+              modelFunctionCalling={
                 models.find((m) => m.id === selectedModelId)?.info?.params?.function_calling ??
-                'native'
+                undefined
               }
               width={modalWidth}
               height={modalHeight}
               originX={modalOriginX}
               originY={modalOriginY}
-              onToggleFeature={(k) =>
-                setFeatures((prev) => ({ ...prev, [k]: !prev[k] }))
+              onToggleFeature={(key) =>
+                setFeatures((prev) => ({ ...prev, [key]: !prev[key] }))
               }
               onToggleTool={(toolId) =>
                 setSelectedToolIds((prev) =>
@@ -1075,11 +1177,24 @@ export function App({
                 )
               }
               onCycleFunctionCalling={() =>
-                setChatParams((prev) => ({
-                  ...prev,
-                  function_calling: prev.function_calling === 'legacy' ? 'native' : 'legacy',
-                }))
+                setChatParams((prev) => {
+                  const current =
+                    prev.function_calling === 'native' ||
+                    prev.function_calling === 'legacy'
+                      ? prev.function_calling
+                      : undefined;
+                  const next =
+                    current === undefined
+                      ? 'native'
+                      : current === 'native'
+                        ? 'legacy'
+                        : undefined;
+                  const { function_calling: _current, ...rest } = prev;
+                  return next ? { ...rest, function_calling: next } : rest;
+                })
               }
+              onRefreshTools={refreshTools}
+              onConnectTool={connectMcpTool}
               onClose={() => setModal(null)}
             />
           )}

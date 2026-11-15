@@ -103,9 +103,9 @@ export function ModelModal({
     else delete nextParams.top_p;
 
     const fc = fcInput.trim().toLowerCase();
-    if (fc === 'native' || fc === 'legacy' || fc === 'default') {
+    if (fc === 'native' || fc === 'legacy') {
       nextParams.function_calling = fc;
-    } else if (!fc) {
+    } else {
       delete nextParams.function_calling;
     }
 

@@ -16,6 +16,7 @@ import {
   buildCompletionFeatures,
   buildCompletionParams,
   buildPromptVariables,
+  filterToolIds,
   resolveModelDefaults,
 } from '../../api/modelDefaults.js';
 import type { ChatAttachment, ChatFeatures, ChatParams } from '../../api/types.js';
@@ -93,11 +94,12 @@ export function registerAskCommand(program: Command): void {
         throw new Error('Provide a prompt argument or pipe text via stdin.');
       }
 
-      const [models, userSettings, serverConfig, sessionUser] = await Promise.all([
+      const [models, userSettings, serverConfig, sessionUser, tools] = await Promise.all([
         client.listModels(),
         client.getUserSettings().catch(() => null),
         client.getConfig().catch(() => null),
         client.getSessionUser().catch(() => null),
+        client.listTools().catch(() => null),
       ]);
       const modelId =
         opts.model ??
@@ -113,6 +115,8 @@ export function registerAskCommand(program: Command): void {
         model: modelMeta,
         serverConfig,
         userSettings,
+        user: sessionUser,
+        tools: tools ?? undefined,
       });
 
       const attachments: ChatAttachment[] = [];
@@ -139,9 +143,15 @@ export function registerAskCommand(program: Command): void {
           ...(opts.codeInterpreter ? { code_interpreter: true } : {}),
         },
         modelMeta,
+        {
+          serverConfig,
+          user: sessionUser,
+          terminalId: defaults.terminalId,
+        },
       );
-      const mergedToolIds = Array.from(
-        new Set([...defaults.toolIds, ...(opts.tool ?? [])]),
+      const mergedToolIds = filterToolIds(
+        Array.from(new Set([...defaults.toolIds, ...(opts.tool ?? [])])),
+        { serverConfig, tools: tools ?? undefined },
       );
 
       const shouldPersist = Boolean(opts.chat || opts.save);

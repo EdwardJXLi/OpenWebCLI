@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildCompletionFeatures,
   buildCompletionParams,
+  filterToolIds,
   resolveModelDefaults,
 } from '../src/api/modelDefaults.js';
 import type { OpenWebUIModel } from '../src/api/types.js';
@@ -79,5 +80,107 @@ describe('modelDefaults', () => {
       temperature: 0.4,
       function_calling: 'native',
     });
+  });
+});
+
+describe('modelDefaults availability', () => {
+  const model: OpenWebUIModel = {
+    id: 'chat-model',
+    name: 'Chat Model',
+    info: {
+      meta: {
+        capabilities: { code_interpreter: false },
+      },
+      params: { function_calling: 'native' },
+    },
+  };
+
+  it('honors server-wide web search and gates features by server, model, and permissions', () => {
+    const resolved = resolveModelDefaults({
+      model,
+      serverConfig: {
+        features: {
+          enable_web_search: true,
+          enable_code_interpreter: true,
+          enable_image_generation: false,
+          enable_memories: true,
+          enable_tools: true,
+          enable_tool_servers: true,
+        },
+      },
+      userSettings: {
+        ui: { webSearch: 'always', memory: true, tools: ['local_tool', 'server:0'] },
+      },
+      user: {
+        id: 'u1',
+        email: 'user@example.com',
+        name: 'User',
+        role: 'user',
+        permissions: {
+          features: {
+            web_search: true,
+            code_interpreter: true,
+            image_generation: true,
+            memory: true,
+          },
+        },
+      },
+      tools: [
+        { id: 'local_tool', name: 'Local' },
+        { id: 'server:0', name: 'Server' },
+      ],
+    });
+
+    assert.equal(resolved.features.web_search, true);
+    assert.equal(resolved.features.code_interpreter, false);
+    assert.equal(resolved.features.image_generation, false);
+    assert.equal(resolved.features.memory, true);
+    assert.deepEqual(resolved.toolIds, ['local_tool', 'server:0']);
+  });
+
+  it('blocks features disabled by the server and drops unavailable tools', () => {
+    const unavailable = resolveModelDefaults({
+      model,
+      serverConfig: { features: { enable_web_search: false, enable_tools: false } },
+      userSettings: { ui: { webSearch: 'always' } },
+    });
+    assert.equal(unavailable.features.web_search, false);
+
+    const forwarded = buildCompletionFeatures(
+      { web_search: true, code_interpreter: true },
+      model,
+      {
+        serverConfig: { features: { enable_web_search: false, enable_code_interpreter: true } },
+      },
+    );
+    assert.equal(forwarded.web_search, false);
+    assert.equal(forwarded.code_interpreter, false);
+
+    assert.deepEqual(
+      filterToolIds(['local_tool', 'server:0', 'server:mcp:docs', 'local_tool'], {
+        serverConfig: { features: { enable_tools: true, enable_tool_servers: false } },
+        tools: [
+          { id: 'local_tool', name: 'Local' },
+          { id: 'server:0', name: 'Server' },
+          { id: 'server:mcp:docs', name: 'MCP', authenticated: false },
+        ],
+      }),
+      ['local_tool'],
+    );
+  });
+
+  it('falls back to the model function calling mode instead of sending default', () => {
+    assert.equal(
+      buildCompletionParams({ function_calling: 'default' }, null, model).function_calling,
+      'native',
+    );
+    assert.equal(
+      buildCompletionParams(
+        { function_calling: 'default' },
+        null,
+        { ...model, info: { ...model.info, params: { function_calling: 'default' } } },
+      )?.function_calling,
+      undefined,
+    );
   });
 });

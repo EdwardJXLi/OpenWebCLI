@@ -12,6 +12,10 @@ export interface ServerFeaturesConfig {
   enable_folders?: boolean;
   enable_notes?: boolean;
   enable_channels?: boolean;
+  enable_tools?: boolean;
+  enable_tool_servers?: boolean;
+  enable_tool_permissions?: boolean;
+  enable_tool_permissions_auto?: boolean;
   [key: string]: unknown;
 }
 
@@ -62,6 +66,10 @@ export interface UserSettings {
     models?: string[];
     params?: ChatParams;
     notificationEnabled?: boolean;
+    webSearch?: 'always' | null;
+    memory?: boolean;
+    tools?: string[];
+    terminalId?: string | null;
     [key: string]: unknown;
   };
   [key: string]: unknown;
@@ -316,12 +324,16 @@ export interface ToolItem {
   name: string;
   meta?: {
     description?: string;
+    has_user_valves?: boolean;
   };
   specs?: Array<{
     name: string;
     description?: string;
+    parameters?: Record<string, unknown>;
   }>;
   has_user_valves?: boolean;
+  is_active?: boolean;
+  authenticated?: boolean;
 }
 
 export interface ChatFeatures {

@@ -1,23 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
-import type { OpenWebUIClient } from '../../../api/client.js';
-import { getModelCapabilities, isModelCapabilityEnabled } from '../../../api/modelDefaults.js';
+import {
+  getFeatureAvailability,
+  isModelCapabilityEnabled,
+  isToolIdAvailable,
+  type FeatureKey,
+} from '../../../api/modelDefaults.js';
 import type {
   ChatFeatures,
   OpenWebUIModel,
   ServerConfig,
+  SessionUser,
   ToolItem,
+  UserSettings,
 } from '../../../api/types.js';
 import { useMouse } from '../../utils/useMouse.js';
 import { ModalFrame } from './ModalFrame.js';
 
 export interface FeaturesToolsModalProps {
-  client: OpenWebUIClient;
   features: ChatFeatures;
   selectedToolIds: string[];
   selectedModel?: OpenWebUIModel;
   serverConfig?: ServerConfig | null;
+  user?: SessionUser | null;
+  userSettings?: UserSettings | null;
+  tools: ToolItem[] | null;
   functionCalling?: string;
+  modelFunctionCalling?: string;
   width: number;
   height: number;
   originX?: number;
@@ -25,13 +34,15 @@ export interface FeaturesToolsModalProps {
   onToggleFeature: (key: keyof ChatFeatures) => void;
   onToggleTool: (toolId: string) => void;
   onCycleFunctionCalling?: () => void;
+  onRefreshTools?: () => Promise<ToolItem[]>;
+  onConnectTool?: (tool: ToolItem) => void;
   onClose: () => void;
 }
 
 const FEATURE_ITEMS: Array<{
-  key: keyof ChatFeatures;
+  key: FeatureKey;
   label: string;
-  serverFlag?: keyof NonNullable<ServerConfig['features']>;
+  serverFlag: keyof NonNullable<ServerConfig['features']>;
 }> = [
   { key: 'web_search', label: 'Web Search', serverFlag: 'enable_web_search' },
   { key: 'code_interpreter', label: 'Code Interpreter', serverFlag: 'enable_code_interpreter' },
@@ -40,12 +51,15 @@ const FEATURE_ITEMS: Array<{
 ];
 
 export function FeaturesToolsModal({
-  client,
   features,
   selectedToolIds,
   selectedModel,
   serverConfig,
-  functionCalling = 'native',
+  user,
+  userSettings,
+  tools,
+  functionCalling = 'default',
+  modelFunctionCalling,
   width,
   height,
   originX = 1,
@@ -53,37 +67,85 @@ export function FeaturesToolsModal({
   onToggleFeature,
   onToggleTool,
   onCycleFunctionCalling,
+  onRefreshTools,
+  onConnectTool,
   onClose,
 }: FeaturesToolsModalProps): React.JSX.Element {
-  const [tools, setTools] = useState<ToolItem[]>([]);
   const [idx, setIdx] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
 
-  useEffect(() => {
-    void client
-      .listTools()
-      .then(setTools)
-      .catch(() => setTools([]));
-  }, [client]);
-
+  const loadedTools = tools ?? [];
   const hasModeRow = Boolean(onCycleFunctionCalling);
   const modeOffset = hasModeRow ? 1 : 0;
-  const totalItems = FEATURE_ITEMS.length + modeOffset + tools.length;
+  const totalItems = FEATURE_ITEMS.length + modeOffset + loadedTools.length;
   const safeIdx = Math.min(idx, Math.max(0, totalItems - 1));
 
-  const caps = getModelCapabilities(selectedModel);
-  const activeCaps = Object.entries(caps)
-    .filter(([, enabled]) => enabled)
-    .map(([name]) => name);
+  const availability = getFeatureAvailability({ model: selectedModel, serverConfig, user });
+  const caps = selectedModel?.info?.meta?.capabilities ?? {};
+  const serverFeatures = serverConfig?.features;
+  const webSearchForAllChats = userSettings?.ui?.webSearch === 'always';
+
+  useEffect(() => {
+    if (tools === null && onRefreshTools) {
+      void onRefreshTools();
+    }
+  }, [tools, onRefreshTools]);
+
+  const refresh = () => {
+    if (!onRefreshTools || refreshing) {
+      return;
+    }
+    setRefreshing(true);
+    void onRefreshTools().finally(() => setRefreshing(false));
+  };
+
+  const toolNote = (tool: ToolItem): string => {
+    if (!isToolIdAvailable(tool.id, { serverConfig })) {
+      return ' [server off]';
+    }
+    if (tool.id.startsWith('server:mcp:') && tool.authenticated === false) {
+      return ' [auth required]';
+    }
+    const specCount = tool.specs?.length ?? 0;
+    if (specCount === 0) {
+      return '';
+    }
+    return specCount === 1 ? ' [1 tool]' : ` [${specCount} tools]`;
+  };
+
+  const toolLabel = (tool: ToolItem): string => {
+    if (tool.id.startsWith('server:mcp:')) {
+      return 'MCP';
+    }
+    if (tool.id.startsWith('server:')) {
+      return 'Server';
+    }
+    return 'Tool';
+  };
+
+  const toggleTool = (tool: ToolItem) => {
+    if (!isToolIdAvailable(tool.id, { serverConfig })) {
+      return;
+    }
+    if (tool.id.startsWith('server:mcp:') && tool.authenticated === false) {
+      onConnectTool?.(tool);
+      return;
+    }
+    onToggleTool(tool.id);
+  };
 
   const toggleIndex = (targetIdx: number) => {
     if (targetIdx < FEATURE_ITEMS.length) {
-      onToggleFeature(FEATURE_ITEMS[targetIdx]!.key);
+      const item = FEATURE_ITEMS[targetIdx]!;
+      if (availability[item.key]) {
+        onToggleFeature(item.key);
+      }
     } else if (hasModeRow && targetIdx === FEATURE_ITEMS.length) {
       onCycleFunctionCalling?.();
     } else {
-      const tool = tools[targetIdx - FEATURE_ITEMS.length - modeOffset];
+      const tool = loadedTools[targetIdx - FEATURE_ITEMS.length - modeOffset];
       if (tool) {
-        onToggleTool(tool.id);
+        toggleTool(tool);
       }
     }
   };
@@ -91,6 +153,14 @@ export function FeaturesToolsModal({
   useInput((input, key) => {
     if (key.escape) {
       onClose();
+      return;
+    }
+    if (input === 'r') {
+      refresh();
+      return;
+    }
+    if (input === 'm' && hasModeRow) {
+      onCycleFunctionCalling?.();
       return;
     }
     if (key.upArrow || input === 'k') {
@@ -101,6 +171,20 @@ export function FeaturesToolsModal({
       toggleIndex(safeIdx);
     }
   });
+
+  const modalInner = Math.max(20, width - 4);
+  const overheadRows = (selectedModel ? 2 : 0) + 1 + FEATURE_ITEMS.length + (hasModeRow ? 2 : 0) + 2;
+  const maxToolRows = Math.max(2, height - 6 - overheadRows);
+  const selectedToolOffset = Math.max(0, safeIdx - FEATURE_ITEMS.length - modeOffset);
+  const toolStart = Math.max(
+    0,
+    Math.min(selectedToolOffset - Math.floor(maxToolRows / 2), loadedTools.length - maxToolRows),
+  );
+  const visibleTools = loadedTools.slice(toolStart, toolStart + maxToolRows);
+  const functionCallingNote =
+    functionCalling === 'default' && modelFunctionCalling
+      ? ` (model default: ${modelFunctionCalling})`
+      : '';
 
   useMouse((evt) => {
     const inside =
@@ -146,21 +230,11 @@ export function FeaturesToolsModal({
     }
   });
 
-  const modalInner = Math.max(20, width - 4);
-  const overheadRows = (selectedModel ? 2 : 0) + 1 + FEATURE_ITEMS.length + (hasModeRow ? 2 : 0) + 2;
-  const maxToolRows = Math.max(2, height - 6 - overheadRows);
-  const selectedToolOffset = Math.max(0, safeIdx - FEATURE_ITEMS.length - modeOffset);
-  const toolStart = Math.max(
-    0,
-    Math.min(selectedToolOffset - Math.floor(maxToolRows / 2), tools.length - maxToolRows),
-  );
-  const visibleTools = tools.slice(toolStart, toolStart + maxToolRows);
-
   return (
     <ModalFrame
       title="Features & Tools"
       subtitle={selectedModel?.id}
-      footer="Space/Enter/Click: toggle  Esc: close"
+      footer="Enter/Click: toggle  m: mode  r: refresh  Esc: close"
       width={width}
       height={height}
     >
@@ -168,7 +242,12 @@ export function FeaturesToolsModal({
         <Box marginBottom={1} width={modalInner} height={1}>
           <Text dimColor wrap="truncate-end">
             Caps:{' '}
-            {activeCaps.length > 0 ? activeCaps.join(', ') : 'default (all enabled)'}
+            {Object.entries(caps).some(([, enabled]) => enabled)
+              ? Object.entries(caps)
+                  .filter(([, enabled]) => enabled)
+                  .map(([name]) => name)
+                  .join(', ')
+              : 'default (all enabled)'}
           </Text>
         </Box>
       )}
@@ -180,20 +259,23 @@ export function FeaturesToolsModal({
         const active = i === safeIdx;
         const enabled = Boolean(features[item.key]);
         const capOk = isModelCapabilityEnabled(selectedModel, String(item.key), true);
-        const serverOk = item.serverFlag
-          ? (serverConfig?.features?.[item.serverFlag] ?? true) !== false
-          : true;
-        const note = !serverOk
-          ? ' [server off]'
-          : !capOk
-            ? ' [model off]'
-            : '';
+        const serverOk = serverFeatures?.[item.serverFlag] !== false;
+        const available = availability[item.key];
+        const note = !capOk
+          ? ' [model off]'
+          : !serverOk
+            ? ' [server off]'
+            : !available
+              ? ' [permission off]'
+              : item.key === 'web_search' && webSearchForAllChats
+                ? ' [default: all chats]'
+                : '';
 
         return (
           <Text
             key={item.key}
             inverse={active}
-            color={!capOk || !serverOk ? 'gray' : enabled ? 'green' : undefined}
+            color={!available ? 'gray' : enabled ? 'green' : undefined}
             wrap="truncate-end"
           >
             {enabled ? '[x] ' : '[ ] '}
@@ -210,34 +292,40 @@ export function FeaturesToolsModal({
             color="yellow"
             wrap="truncate-end"
           >
-            {'Tool Mode: '}
+            {'Function Calling: '}
             <Text bold>{functionCalling}</Text>
-            <Text dimColor> (native=agentic, legacy=RAG)</Text>
+            <Text dimColor>{functionCallingNote}</Text>
           </Text>
         </Box>
       )}
 
       <Box marginTop={1} width={modalInner} height={1}>
         <Text bold color="cyan" wrap="truncate-end">
-          Tools &amp; MCP Servers ({tools.length})
+          Tools &amp; MCP Servers ({loadedTools.length})
+          {refreshing ? <Text dimColor> loading…</Text> : null}
         </Text>
       </Box>
-      {tools.length === 0 ? (
+      {tools === null ? (
+        <Text dimColor wrap="truncate-end">Loading tools...</Text>
+      ) : loadedTools.length === 0 ? (
         <Text dimColor wrap="truncate-end">No configured tools available</Text>
       ) : (
         visibleTools.map((tool, i) => {
           const itemIdx = FEATURE_ITEMS.length + modeOffset + toolStart + i;
           const active = itemIdx === safeIdx;
           const enabled = selectedToolIds.includes(tool.id);
+          const available = isToolIdAvailable(tool.id, { serverConfig });
+          const needsAuth =
+            tool.id.startsWith('server:mcp:') && tool.authenticated === false;
           return (
             <Text
               key={tool.id}
               inverse={active}
-              color={enabled ? 'green' : undefined}
+              color={!available ? 'gray' : needsAuth ? 'yellow' : enabled ? 'green' : undefined}
               wrap="truncate-end"
             >
               {enabled ? '[x] ' : '[ ] '}
-              {tool.name} ({tool.id})
+              {tool.name} ({tool.id}) [{toolLabel(tool)}]{toolNote(tool)}
             </Text>
           );
         })
