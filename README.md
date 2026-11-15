@@ -34,6 +34,14 @@ You can also configure connections with environment variables:
 
 ## Usage
 
+Launch the interactive terminal interface:
+
+```sh
+owcli
+```
+
+Run one-shot commands for scripts or automation:
+
 ```sh
 owcli auth login
 owcli auth status
