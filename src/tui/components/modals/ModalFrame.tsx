@@ -32,14 +32,14 @@ export function ModalFrame({
       width={width}
       height={height}
     >
-      <Box justifyContent="space-between" width={innerWidth} height={1}>
-        <Box width={titleBudget} height={1}>
+      <Box justifyContent="space-between" width={innerWidth} height={1} flexShrink={0}>
+        <Box width={titleBudget} height={1} flexShrink={0}>
           <Text bold color="cyan" wrap="truncate-end">
             ◆ {title}
           </Text>
         </Box>
         {subtitle && (
-          <Box width={subtitleBudget} justifyContent="flex-end" height={1}>
+          <Box width={subtitleBudget} justifyContent="flex-end" height={1} flexShrink={0}>
             <Text color="blue" wrap="truncate-end">
               {subtitle}
             </Text>
@@ -47,17 +47,30 @@ export function ModalFrame({
         )}
       </Box>
 
-      <Text dimColor>{divider}</Text>
+      <Box width={innerWidth} height={1} flexShrink={0}>
+        <Text dimColor>{divider}</Text>
+      </Box>
 
-      <Box flexDirection="column" flexGrow={1} marginY={1} width={innerWidth}>
+      <Box
+        flexDirection="column"
+        flexGrow={1}
+        flexShrink={1}
+        overflow="hidden"
+        marginY={1}
+        width={innerWidth}
+      >
         {children}
       </Box>
 
-      <Box flexDirection="column" width={innerWidth} height={2}>
-        <Text dimColor>{divider}</Text>
-        <Text color="cyan" dimColor wrap="truncate-end">
-          {footer}
-        </Text>
+      <Box flexDirection="column" width={innerWidth} height={2} flexShrink={0}>
+        <Box width={innerWidth} height={1} flexShrink={0}>
+          <Text dimColor>{divider}</Text>
+        </Box>
+        <Box width={innerWidth} height={1} flexShrink={0}>
+          <Text color="cyan" dimColor wrap="truncate-end">
+            {footer}
+          </Text>
+        </Box>
       </Box>
     </Box>
   );

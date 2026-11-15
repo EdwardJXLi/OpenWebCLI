@@ -42,7 +42,7 @@ export function MemoriesModal({
   }, []);
 
   const safeIdx = Math.min(idx, Math.max(0, memories.length - 1));
-  const maxRows = Math.max(4, height - 8);
+  const maxRows = Math.max(2, height - 8 - (status ? 2 : 0));
   const start = Math.max(0, Math.min(safeIdx - Math.floor(maxRows / 2), memories.length - maxRows));
 
   useInput((input, key) => {
@@ -135,15 +135,19 @@ export function MemoriesModal({
     >
       {mode === 'list' ? (
         memories.length === 0 ? (
-          <Text dimColor wrap="truncate-end">No saved memories. Press "a" to add one.</Text>
+          <Box width={modalInner} height={1} flexShrink={0}>
+            <Text dimColor wrap="truncate-end">No saved memories. Press "a" to add one.</Text>
+          </Box>
         ) : (
           memories.slice(start, start + maxRows).map((m, i) => {
             const active = start + i === safeIdx;
             return (
-              <Text key={m.id} inverse={active} wrap="truncate-end">
-                {active ? '> ' : '  '}
-                {m.content}
-              </Text>
+              <Box key={m.id} width={modalInner} height={1} flexShrink={0}>
+                <Text inverse={active} wrap="truncate-end">
+                  {active ? '> ' : '  '}
+                  {m.content}
+                </Text>
+              </Box>
             );
           })
         )
@@ -162,7 +166,7 @@ export function MemoriesModal({
         </Box>
       )}
       {status && (
-        <Box marginTop={1} width={modalInner} height={1}>
+        <Box marginTop={1} width={modalInner} height={1} flexShrink={0}>
           <Text color="yellow" wrap="truncate-end">
             {status}
           </Text>

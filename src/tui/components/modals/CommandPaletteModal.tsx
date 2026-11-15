@@ -42,7 +42,7 @@ export function CommandPaletteModal({
   }, [commands, query]);
 
   const safeIdx = Math.min(idx, Math.max(0, filtered.length - 1));
-  const maxRows = Math.max(4, height - 7);
+  const maxRows = Math.max(2, height - 10);
   const start = Math.max(0, Math.min(safeIdx - Math.floor(maxRows / 2), filtered.length - maxRows));
   const visible = filtered.slice(start, start + maxRows);
 
@@ -99,7 +99,7 @@ export function CommandPaletteModal({
       width={width}
       height={height}
     >
-      <Box marginBottom={1} width={modalInner} height={1}>
+      <Box marginBottom={1} width={modalInner} height={1} flexShrink={0}>
         <Text color="yellow">&gt; </Text>
         <Box width={Math.max(10, modalInner - 2)} height={1}>
           <TextInput
@@ -116,7 +116,9 @@ export function CommandPaletteModal({
       </Box>
 
       {visible.length === 0 ? (
-        <Text dimColor wrap="truncate-end">No matching commands</Text>
+        <Box width={modalInner} height={1} flexShrink={0}>
+          <Text dimColor wrap="truncate-end">No matching commands</Text>
+        </Box>
       ) : (
         visible.map((cmd, i) => {
           const actual = start + i;
@@ -124,7 +126,7 @@ export function CommandPaletteModal({
           const shortcutLen = cmd.shortcut ? cmd.shortcut.length + 2 : 0;
           const labelWidth = Math.max(10, modalInner - shortcutLen);
           return (
-            <Box key={cmd.id} justifyContent="space-between" width={modalInner} height={1}>
+            <Box key={cmd.id} justifyContent="space-between" width={modalInner} height={1} flexShrink={0}>
               <Box width={labelWidth} height={1}>
                 <Text inverse={active} wrap="truncate-end">
                   {active ? '> ' : '  '}

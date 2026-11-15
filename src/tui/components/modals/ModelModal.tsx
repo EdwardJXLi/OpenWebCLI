@@ -72,8 +72,16 @@ export function ModelModal({
     );
   }, [models, query]);
 
+  const modalInner = Math.max(20, width - 4);
+  const compactTabs = modalInner < 50;
+  const modelsTabLabel = query.trim()
+    ? `[1] Models (${filtered.length}/${models.length})`
+    : `[1] Models (${models.length})`;
+  const systemTabLabel = compactTabs ? '[2] System' : '[2] System Prompt';
+  const paramsTabLabel = compactTabs ? '[3] Params' : '[3] Parameters';
+
   const safeIdx = Math.min(idx, Math.max(0, filtered.length - 1));
-  const maxRows = Math.max(4, height - 9);
+  const maxRows = Math.max(3, height - 12);
   const start = Math.max(
     0,
     Math.min(safeIdx - Math.floor(maxRows / 2), filtered.length - maxRows),
@@ -182,9 +190,9 @@ export function ModelModal({
       const contentY = evt.y - originY - 4;
       const localX = evt.x - originX - 2;
       if (contentY === 0) {
-        const modelsTabLen = `[1] Models (${models.length})`.length;
+        const modelsTabLen = modelsTabLabel.length;
         if (localX <= modelsTabLen) setTab('models');
-        else if (localX <= modelsTabLen + 2 + '[2] System Prompt'.length) setTab('system');
+        else if (localX <= modelsTabLen + 2 + systemTabLabel.length) setTab('system');
         else setTab('params');
         return;
       }
@@ -206,7 +214,6 @@ export function ModelModal({
     }
   });
 
-  const modalInner = Math.max(20, width - 4);
   const inputMax = Math.max(10, modalInner - 14);
 
   return (
@@ -217,21 +224,21 @@ export function ModelModal({
       width={width}
       height={height}
     >
-      <Box gap={2} marginBottom={1} width={modalInner} height={1}>
+      <Box gap={2} marginBottom={1} width={modalInner} height={1} flexShrink={0}>
         <Text bold={tab === 'models'} color={tab === 'models' ? 'cyan' : 'gray'} wrap="truncate-end">
-          [1] Models ({models.length})
+          {modelsTabLabel}
         </Text>
         <Text bold={tab === 'system'} color={tab === 'system' ? 'cyan' : 'gray'} wrap="truncate-end">
-          {modalInner >= 50 ? '[2] System Prompt' : '[2] System'}
+          {systemTabLabel}
         </Text>
         <Text bold={tab === 'params'} color={tab === 'params' ? 'cyan' : 'gray'} wrap="truncate-end">
-          {modalInner >= 50 ? '[3] Parameters' : '[3] Params'}
+          {paramsTabLabel}
         </Text>
       </Box>
 
       {tab === 'models' && (
         <Box flexDirection="column" width={modalInner}>
-          <Box marginBottom={1} width={modalInner} height={1}>
+          <Box marginBottom={1} width={modalInner} height={1} flexShrink={0}>
             <Text color="yellow">Filter: </Text>
             <Box width={Math.max(10, modalInner - 8)} height={1}>
               <TextInput
@@ -248,11 +255,13 @@ export function ModelModal({
             </Box>
           </Box>
           {visible.length === 0 ? (
-            <Text dimColor wrap="truncate-end">
-              {models.length === 0
-                ? 'No models loaded from server. Press Ctrl+R to refresh.'
-                : 'No matching models'}
-            </Text>
+            <Box width={modalInner} height={1} flexShrink={0}>
+              <Text dimColor wrap="truncate-end">
+                {models.length === 0
+                  ? 'No models loaded from server. Press Ctrl+R to refresh.'
+                  : 'No matching models'}
+              </Text>
+            </Box>
           ) : (
             visible.map((m, i) => {
               const actual = start + i;
@@ -261,16 +270,17 @@ export function ModelModal({
               const displayName =
                 m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id;
               return (
-                <Text
-                  key={m.id}
-                  inverse={isSelected}
-                  color={isCurrent ? 'green' : undefined}
-                  wrap="truncate-end"
-                >
-                  {isCurrent ? '* ' : '  '}
-                  {displayName}
-                  {m.owned_by ? ` [${m.owned_by}]` : ''}
-                </Text>
+                <Box key={m.id} width={modalInner} height={1} flexShrink={0}>
+                  <Text
+                    inverse={isSelected}
+                    color={isCurrent ? 'green' : undefined}
+                    wrap="truncate-end"
+                  >
+                    {isCurrent ? '* ' : '  '}
+                    {displayName}
+                    {m.owned_by ? ` [${m.owned_by}]` : ''}
+                  </Text>
+                </Box>
               );
             })
           )}

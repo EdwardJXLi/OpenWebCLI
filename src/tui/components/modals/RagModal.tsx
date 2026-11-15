@@ -56,9 +56,17 @@ export function RagModal({
   const isAttached = (type: 'file' | 'collection', id: string) =>
     attachments.some((a) => a.type === type && a.id === id);
 
+  const modalInner = Math.max(20, width - 4);
+  const compactTabs = modalInner < 64;
+  const kbTabLabel = `[1] Knowledge (${knowledge.length})`;
+  const filesTabLabel = compactTabs
+    ? `[2] Files (${files.length})`
+    : `[2] Uploaded Files (${files.length})`;
+  const uploadTabLabel = compactTabs ? '[3] Upload' : '[3] Upload File';
+
   const listLen = tab === 'files' ? files.length : tab === 'knowledge' ? knowledge.length : 0;
   const safeIdx = Math.min(idx, Math.max(0, listLen - 1));
-  const maxRows = Math.max(4, height - 9);
+  const maxRows = Math.max(2, height - 10 - (statusMsg ? 2 : 0));
   const start = Math.max(0, Math.min(safeIdx - Math.floor(maxRows / 2), listLen - maxRows));
 
   const toggleItemAt = (targetIdx: number) => {
@@ -134,8 +142,8 @@ export function RagModal({
       const contentY = evt.y - originY - 4;
       const localX = evt.x - originX - 2;
       if (contentY === 0) {
-        const kbLen = `[1] Knowledge (${knowledge.length})`.length;
-        const filesLen = `[2] Uploaded Files (${files.length})`.length;
+        const kbLen = kbTabLabel.length;
+        const filesLen = filesTabLabel.length;
         if (localX <= kbLen) {
           setIdx(0);
           setTab('knowledge');
@@ -179,9 +187,6 @@ export function RagModal({
     }
   };
 
-  const modalInner = Math.max(20, width - 4);
-  const compactTabs = modalInner < 64;
-
   return (
     <ModalFrame
       title="Files & Knowledge (RAG)"
@@ -190,37 +195,40 @@ export function RagModal({
       width={width}
       height={height}
     >
-      <Box gap={2} marginBottom={1} width={modalInner} height={1}>
+      <Box gap={2} marginBottom={1} width={modalInner} height={1} flexShrink={0}>
         <Text bold={tab === 'knowledge'} color={tab === 'knowledge' ? 'cyan' : 'gray'} wrap="truncate-end">
-          [1] Knowledge ({knowledge.length})
+          {kbTabLabel}
         </Text>
         <Text bold={tab === 'files'} color={tab === 'files' ? 'cyan' : 'gray'} wrap="truncate-end">
-          {compactTabs ? `[2] Files (${files.length})` : `[2] Uploaded Files (${files.length})`}
+          {filesTabLabel}
         </Text>
         <Text bold={tab === 'upload'} color={tab === 'upload' ? 'cyan' : 'gray'} wrap="truncate-end">
-          {compactTabs ? '[3] Upload' : '[3] Upload File'}
+          {uploadTabLabel}
         </Text>
       </Box>
 
       {tab === 'knowledge' && (
         <Box flexDirection="column" width={modalInner}>
           {knowledge.length === 0 ? (
-            <Text dimColor>No knowledge bases available</Text>
+            <Box width={modalInner} height={1} flexShrink={0}>
+              <Text dimColor wrap="truncate-end">No knowledge bases available</Text>
+            </Box>
           ) : (
             knowledge.slice(start, start + maxRows).map((k, i) => {
               const active = start + i === safeIdx;
               const checked = isAttached('collection', k.id);
               return (
-                <Text
-                  key={k.id}
-                  inverse={active}
-                  color={checked ? 'green' : undefined}
-                  wrap="truncate-end"
-                >
-                  {checked ? '[x] ' : '[ ] '}
-                  {k.name}
-                  {k.description ? ` - ${k.description}` : ''}
-                </Text>
+                <Box key={k.id} width={modalInner} height={1} flexShrink={0}>
+                  <Text
+                    inverse={active}
+                    color={checked ? 'green' : undefined}
+                    wrap="truncate-end"
+                  >
+                    {checked ? '[x] ' : '[ ] '}
+                    {k.name}
+                    {k.description ? ` - ${k.description}` : ''}
+                  </Text>
+                </Box>
               );
             })
           )}
@@ -230,21 +238,24 @@ export function RagModal({
       {tab === 'files' && (
         <Box flexDirection="column" width={modalInner}>
           {files.length === 0 ? (
-            <Text dimColor>No uploaded files</Text>
+            <Box width={modalInner} height={1} flexShrink={0}>
+              <Text dimColor wrap="truncate-end">No uploaded files</Text>
+            </Box>
           ) : (
             files.slice(start, start + maxRows).map((f, i) => {
               const active = start + i === safeIdx;
               const checked = isAttached('file', f.id);
               return (
-                <Text
-                  key={f.id}
-                  inverse={active}
-                  color={checked ? 'green' : undefined}
-                  wrap="truncate-end"
-                >
-                  {checked ? '[x] ' : '[ ] '}
-                  {f.filename ?? f.meta?.name ?? f.id}
-                </Text>
+                <Box key={f.id} width={modalInner} height={1} flexShrink={0}>
+                  <Text
+                    inverse={active}
+                    color={checked ? 'green' : undefined}
+                    wrap="truncate-end"
+                  >
+                    {checked ? '[x] ' : '[ ] '}
+                    {f.filename ?? f.meta?.name ?? f.id}
+                  </Text>
+                </Box>
               );
             })
           )}
@@ -268,7 +279,7 @@ export function RagModal({
       )}
 
       {statusMsg && (
-        <Box marginTop={1} width={modalInner} height={1}>
+        <Box marginTop={1} width={modalInner} height={1} flexShrink={0}>
           <Text color="yellow" wrap="truncate-end">
             {statusMsg}
           </Text>

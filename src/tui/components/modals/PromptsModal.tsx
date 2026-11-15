@@ -51,7 +51,7 @@ export function PromptsModal({
   }, [prompts, query]);
 
   const safeIdx = Math.min(idx, Math.max(0, filtered.length - 1));
-  const maxRows = Math.max(4, height - 8);
+  const maxRows = Math.max(2, height - 10);
   const start = Math.max(0, Math.min(safeIdx - Math.floor(maxRows / 2), filtered.length - maxRows));
   const visible = filtered.slice(start, start + maxRows);
 
@@ -110,7 +110,7 @@ export function PromptsModal({
       width={width}
       height={height}
     >
-      <Box marginBottom={1} width={modalInner} height={1}>
+      <Box marginBottom={1} width={modalInner} height={1} flexShrink={0}>
         <Text color="yellow">Filter: </Text>
         <Box width={Math.max(10, modalInner - 8)} height={1}>
           <TextInput
@@ -127,17 +127,23 @@ export function PromptsModal({
       </Box>
 
       {error ? (
-        <Text color="red" wrap="truncate-end">{error}</Text>
+        <Box width={modalInner} height={1} flexShrink={0}>
+          <Text color="red" wrap="truncate-end">{error}</Text>
+        </Box>
       ) : filtered.length === 0 ? (
-        <Text dimColor wrap="truncate-end">No prompt templates found</Text>
+        <Box width={modalInner} height={1} flexShrink={0}>
+          <Text dimColor wrap="truncate-end">No prompt templates found</Text>
+        </Box>
       ) : (
         visible.map((p, i) => {
           const active = start + i === safeIdx;
           return (
-            <Text key={p.command} inverse={active} wrap="truncate-end">
-              {active ? '> ' : '  '}
-              {p.command} - {p.title ?? p.name ?? ''}
-            </Text>
+            <Box key={p.command} width={modalInner} height={1} flexShrink={0}>
+              <Text inverse={active} wrap="truncate-end">
+                {active ? '> ' : '  '}
+                {p.command} - {p.title ?? p.name ?? ''}
+              </Text>
+            </Box>
           );
         })
       )}

@@ -174,7 +174,7 @@ export function FeaturesToolsModal({
 
   const modalInner = Math.max(20, width - 4);
   const overheadRows = (selectedModel ? 2 : 0) + 1 + FEATURE_ITEMS.length + (hasModeRow ? 2 : 0) + 2;
-  const maxToolRows = Math.max(2, height - 6 - overheadRows);
+  const maxToolRows = Math.max(2, height - 8 - overheadRows);
   const selectedToolOffset = Math.max(0, safeIdx - FEATURE_ITEMS.length - modeOffset);
   const toolStart = Math.max(
     0,
@@ -239,7 +239,7 @@ export function FeaturesToolsModal({
       height={height}
     >
       {selectedModel && (
-        <Box marginBottom={1} width={modalInner} height={1}>
+        <Box marginBottom={1} width={modalInner} height={1} flexShrink={0}>
           <Text dimColor wrap="truncate-end">
             Caps:{' '}
             {Object.entries(caps).some(([, enabled]) => enabled)
@@ -252,9 +252,11 @@ export function FeaturesToolsModal({
         </Box>
       )}
 
-      <Text bold color="cyan" wrap="truncate-end">
-        Built-in Features
-      </Text>
+      <Box width={modalInner} height={1} flexShrink={0}>
+        <Text bold color="cyan" wrap="truncate-end">
+          Built-in Features
+        </Text>
+      </Box>
       {FEATURE_ITEMS.map((item, i) => {
         const active = i === safeIdx;
         const enabled = Boolean(features[item.key]);
@@ -272,21 +274,22 @@ export function FeaturesToolsModal({
                 : '';
 
         return (
-          <Text
-            key={item.key}
-            inverse={active}
-            color={!available ? 'gray' : enabled ? 'green' : undefined}
-            wrap="truncate-end"
-          >
-            {enabled ? '[x] ' : '[ ] '}
-            {item.label}
-            {note}
-          </Text>
+          <Box key={item.key} width={modalInner} height={1} flexShrink={0}>
+            <Text
+              inverse={active}
+              color={!available ? 'gray' : enabled ? 'green' : undefined}
+              wrap="truncate-end"
+            >
+              {enabled ? '[x] ' : '[ ] '}
+              {item.label}
+              {note}
+            </Text>
+          </Box>
         );
       })}
 
       {hasModeRow && (
-        <Box marginTop={1} width={modalInner} height={1}>
+        <Box marginTop={1} width={modalInner} height={1} flexShrink={0}>
           <Text
             inverse={safeIdx === FEATURE_ITEMS.length}
             color="yellow"
@@ -299,16 +302,20 @@ export function FeaturesToolsModal({
         </Box>
       )}
 
-      <Box marginTop={1} width={modalInner} height={1}>
+      <Box marginTop={1} width={modalInner} height={1} flexShrink={0}>
         <Text bold color="cyan" wrap="truncate-end">
           Tools &amp; MCP Servers ({loadedTools.length})
           {refreshing ? <Text dimColor> loading…</Text> : null}
         </Text>
       </Box>
       {tools === null ? (
-        <Text dimColor wrap="truncate-end">Loading tools...</Text>
+        <Box width={modalInner} height={1} flexShrink={0}>
+          <Text dimColor wrap="truncate-end">Loading tools...</Text>
+        </Box>
       ) : loadedTools.length === 0 ? (
-        <Text dimColor wrap="truncate-end">No configured tools available</Text>
+        <Box width={modalInner} height={1} flexShrink={0}>
+          <Text dimColor wrap="truncate-end">No configured tools available</Text>
+        </Box>
       ) : (
         visibleTools.map((tool, i) => {
           const itemIdx = FEATURE_ITEMS.length + modeOffset + toolStart + i;
@@ -318,15 +325,16 @@ export function FeaturesToolsModal({
           const needsAuth =
             tool.id.startsWith('server:mcp:') && tool.authenticated === false;
           return (
-            <Text
-              key={tool.id}
-              inverse={active}
-              color={!available ? 'gray' : needsAuth ? 'yellow' : enabled ? 'green' : undefined}
-              wrap="truncate-end"
-            >
-              {enabled ? '[x] ' : '[ ] '}
-              {tool.name} ({tool.id}) [{toolLabel(tool)}]{toolNote(tool)}
-            </Text>
+            <Box key={tool.id} width={modalInner} height={1} flexShrink={0}>
+              <Text
+                inverse={active}
+                color={!available ? 'gray' : needsAuth ? 'yellow' : enabled ? 'green' : undefined}
+                wrap="truncate-end"
+              >
+                {enabled ? '[x] ' : '[ ] '}
+                {tool.name} ({tool.id}) [{toolLabel(tool)}]{toolNote(tool)}
+              </Text>
+            </Box>
           );
         })
       )}

@@ -137,7 +137,7 @@ export function ChatMetaModal({
   });
 
   const modalInner = Math.max(20, width - 4);
-  const maxFolderRows = Math.max(3, height - 9);
+  const maxFolderRows = Math.max(2, height - 10 - (status ? 2 : 0));
   const folderStart = Math.max(
     0,
     Math.min(safeFolderIdx - Math.floor(maxFolderRows / 2), folderOptions.length - maxFolderRows),
@@ -162,7 +162,7 @@ export function ChatMetaModal({
       width={width}
       height={height}
     >
-      <Box gap={2} marginBottom={1} width={modalInner} height={1}>
+      <Box gap={2} marginBottom={1} width={modalInner} height={1} flexShrink={0}>
         <Text bold={tab === 'tags'} color={tab === 'tags' ? 'cyan' : 'gray'} wrap="truncate-end">
           [1] Tags ({tags.length})
         </Text>
@@ -252,22 +252,23 @@ export function ChatMetaModal({
             const active = actual === safeFolderIdx;
             const current = (currentFolderId ?? null) === f.id;
             return (
-              <Text
-                key={f.id ?? 'root'}
-                inverse={active}
-                color={current ? 'green' : undefined}
-                wrap="truncate-end"
-              >
-                {current ? '* ' : '  '}
-                {f.name}
-              </Text>
+              <Box key={f.id ?? 'root'} width={modalInner} height={1} flexShrink={0}>
+                <Text
+                  inverse={active}
+                  color={current ? 'green' : undefined}
+                  wrap="truncate-end"
+                >
+                  {current ? '* ' : '  '}
+                  {f.name}
+                </Text>
+              </Box>
             );
           })}
         </Box>
       )}
 
       {status && (
-        <Box marginTop={1} width={modalInner} height={1}>
+        <Box marginTop={1} width={modalInner} height={1} flexShrink={0}>
           <Text color="yellow" wrap="truncate-end">
             {status}
           </Text>

@@ -109,7 +109,10 @@ export function AuthProfilesModal({
   });
 
   const modalInner = Math.max(20, width - 4);
-  const maxProfileRows = Math.max(2, height - 12);
+  const maxProfileRows = Math.max(
+    2,
+    height - 12 - (providers.length > 0 ? 1 : 0) - (status ? 2 : 0),
+  );
   const safeIdx = Math.min(idx, Math.max(0, profiles.length - 1));
   const profileStart = Math.max(
     0,
@@ -137,31 +140,36 @@ export function AuthProfilesModal({
       )}
 
       <Box marginTop={1} flexDirection="column" width={modalInner}>
-        <Text bold>Saved Profiles</Text>
+        <Box width={modalInner} height={1} flexShrink={0}>
+          <Text bold wrap="truncate-end">Saved Profiles</Text>
+        </Box>
         {profiles.length === 0 ? (
-          <Text dimColor wrap="truncate-end">
-            Using environment config. Run `owcli auth login` to save.
-          </Text>
+          <Box width={modalInner} height={1} flexShrink={0}>
+            <Text dimColor wrap="truncate-end">
+              Using environment config. Run `owcli auth login` to save.
+            </Text>
+          </Box>
         ) : (
           visibleProfiles.map((name, i) => {
             const actual = profileStart + i;
             return (
-              <Text
-                key={name}
-                inverse={actual === safeIdx}
-                color={name === activeProfile ? 'green' : undefined}
-                wrap="truncate-end"
-              >
-                {name === activeProfile ? '* ' : '  '}
-                {name}
-              </Text>
+              <Box key={name} width={modalInner} height={1} flexShrink={0}>
+                <Text
+                  inverse={actual === safeIdx}
+                  color={name === activeProfile ? 'green' : undefined}
+                  wrap="truncate-end"
+                >
+                  {name === activeProfile ? '* ' : '  '}
+                  {name}
+                </Text>
+              </Box>
             );
           })
         )}
       </Box>
 
       {status && (
-        <Box marginTop={1} width={modalInner} height={1}>
+        <Box marginTop={1} width={modalInner} height={1} flexShrink={0}>
           <Text color="yellow" wrap="truncate-end">
             {status}
           </Text>
