@@ -125,6 +125,7 @@ export function TextInput({
     if (!focus) {
       return (
         <Text dimColor wrap="truncate-end">
+          {' '}
           {shownPlaceholder}
         </Text>
       );

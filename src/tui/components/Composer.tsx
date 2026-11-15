@@ -110,7 +110,7 @@ export function Composer({
             placeholder={
               isStreaming
                 ? 'Generating... Esc to stop'
-                : 'Message or /help (Ctrl+K palette, Ctrl+M models)'
+                : 'Message or /help for shortcuts'
             }
             focus={focused && !isStreaming}
             maxWidth={Math.max(8, innerWidth - 2)}

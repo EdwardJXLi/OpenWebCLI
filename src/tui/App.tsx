@@ -87,6 +87,9 @@ export interface AppProps {
   onSwitchAccount?: (errorMessage?: string) => void;
 }
 
+const DEFAULT_TOOLTIP =
+  'Ctrl+K: commands  Ctrl+M: models  Ctrl+B: sidebar  Ctrl+N: new chat';
+
 const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'new_chat', label: 'New Chat', shortcut: 'Ctrl+N' },
   { id: 'models', label: 'Select Model', shortcut: 'Ctrl+M' },
@@ -1059,7 +1062,8 @@ export function App({
   );
   const displayNotice = ctrlCPending ? 'Press Ctrl+C again to exit' : notice;
   const statusHeight = 3;
-  const noticeHeight = displayNotice ? 1 : 0;
+  // Keep the tooltip row reserved so notices do not shift the layout above it.
+  const noticeHeight = 1;
   const composerHeight = getComposerHeight(composerValue, attachments);
   const bodyHeight = Math.max(8, rows - statusHeight - composerHeight - noticeHeight);
   const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(26, Math.floor(columns * 0.28))) : 0;
@@ -1675,13 +1679,15 @@ export function App({
         </>
       )}
 
-      {displayNotice && (
-        <Box paddingX={1} width={columns} height={1}>
-          <Text color="yellow" wrap="truncate-end">
-            {displayNotice}
-          </Text>
-        </Box>
-      )}
+      <Box paddingX={1} width={columns} height={1} flexShrink={0}>
+        <Text
+          color={displayNotice ? 'yellow' : undefined}
+          dimColor={!displayNotice}
+          wrap="truncate-end"
+        >
+          {displayNotice ?? DEFAULT_TOOLTIP}
+        </Text>
+      </Box>
     </Box>
   );
 }
