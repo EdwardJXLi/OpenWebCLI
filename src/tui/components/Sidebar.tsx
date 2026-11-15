@@ -8,6 +8,7 @@ export type SidebarFilter = 'all' | 'pinned' | 'archived';
 
 type SidebarRow =
   | { kind: 'new_chat'; id: string }
+  | { kind: 'new_folder_chat'; id: string; folder: FolderItem; depth: number }
   | { kind: 'spacer'; id: string }
   | { kind: 'section'; id: string; label: string }
   | {
@@ -46,7 +47,7 @@ export interface SidebarProps {
   onCreateFolder: (name: string) => void;
   onRenameFolder: (folderId: string, name: string) => void;
   onDeleteFolder: (folderId: string) => void;
-  onNewChat: () => void;
+  onNewChat: (folderId?: string) => void;
   onPinChat: (chatId: string) => void;
   onArchiveChat: (chatId: string) => void;
   onForkChat: (chatId: string) => void;
@@ -179,6 +180,12 @@ export function Sidebar({
           count: chatsInFolder.length,
         });
         if (expanded) {
+          out.push({
+            kind: 'new_folder_chat',
+            id: `fnew:${folder.id}`,
+            folder,
+            depth: depth + 1,
+          });
           appendFolderTree(folder.id, depth + 1);
           for (const chat of chatsInFolder) {
             out.push({
@@ -315,6 +322,8 @@ export function Sidebar({
         setSelectedIndex(targetIdx);
         if (target.kind === 'new_chat') {
           onNewChat();
+        } else if (target.kind === 'new_folder_chat') {
+          onNewChat(target.folder.id);
         } else if (target.kind === 'folder') {
           onToggleFolder(target.folder);
         } else if (target.kind === 'chat') {
@@ -387,6 +396,8 @@ export function Sidebar({
       if (key.return && selectedRow) {
         if (selectedRow.kind === 'new_chat') {
           onNewChat();
+        } else if (selectedRow.kind === 'new_folder_chat') {
+          onNewChat(selectedRow.folder.id);
         } else if (selectedRow.kind === 'folder') {
           onToggleFolder(selectedRow.folder);
         } else if (selectedRow.kind === 'chat') {
@@ -574,6 +585,21 @@ export function Sidebar({
               return (
                 <Text key={row.id} color={secColor} bold dimColor={!focused} wrap="truncate-end">
                   ─ {row.label} ─
+                </Text>
+              );
+            }
+
+            if (row.kind === 'new_folder_chat') {
+              const indent = '  '.repeat(row.depth + 1);
+              return (
+                <Text
+                  key={row.id}
+                  inverse={isSelected}
+                  color="green"
+                  bold
+                  wrap="truncate-end"
+                >
+                  {indent}+ New Chat
                 </Text>
               );
             }

@@ -402,39 +402,46 @@ export function App({
     ],
   );
 
-  const startNewChat = useCallback(() => {
-    setActiveChatId(undefined);
-    setActiveFolderId(null);
-    setChatObj(
-      createEmptyChat({
-        model: selectedModelId,
-        system: systemPrompt || undefined,
-        params: chatParams,
-      }),
-    );
-    setAttachments([]);
-    applyDefaultsForModel(
+  const startNewChat = useCallback(
+    (folderId?: string) => {
+      setActiveChatId(undefined);
+      setActiveFolderId(folderId ?? null);
+      setChatObj(
+        createEmptyChat({
+          model: selectedModelId,
+          system: systemPrompt || undefined,
+          params: chatParams,
+        }),
+      );
+      setAttachments([]);
+      applyDefaultsForModel(
+        selectedModelId,
+        models,
+        serverConfig,
+        userSettings,
+        user,
+        tools,
+      );
+      setFocus('composer');
+      const folderName = folderId
+        ? folders.find((folder) => folder.id === folderId)?.name
+        : undefined;
+      flashNotice(folderName ? `Started new chat in ${folderName}` : 'Started new chat');
+    },
+    [
       selectedModelId,
+      systemPrompt,
+      chatParams,
       models,
       serverConfig,
       userSettings,
       user,
       tools,
-    );
-    setFocus('composer');
-    flashNotice('Started new chat');
-  }, [
-    selectedModelId,
-    systemPrompt,
-    chatParams,
-    models,
-    serverConfig,
-    userSettings,
-    user,
-    tools,
-    applyDefaultsForModel,
-    flashNotice,
-  ]);
+      folders,
+      applyDefaultsForModel,
+      flashNotice,
+    ],
+  );
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort();
