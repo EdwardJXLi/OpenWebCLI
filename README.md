@@ -23,12 +23,29 @@ npm link
 
 ## Configuration
 
-Set your OpenWebUI server URL and credentials with environment variables, or save a profile in `~/.config/openwebcli/config.json`:
+Run `owcli auth login` to authenticate and save a profile to `~/.config/openwebcli/config.json`. Supported methods include API key, email and password (with 2FA/MFA), LDAP, signup, trusted headers, and OIDC/OAuth.
+
+You can also configure connections with environment variables:
 
 - `OPENWEBUI_URL`: Base URL of your OpenWebUI instance (for example, `http://localhost:3000`).
 - `OPENWEBUI_API_KEY`: API key or JWT token for authentication.
 - `OWCLI_PROFILE`: Profile name to use instead of the active saved profile.
 - `OWCLI_CONFIG_PATH`: Custom path to the configuration file.
+
+## Usage
+
+```sh
+owcli auth login
+owcli auth status
+owcli ask "Summarize this repository"
+owcli models list
+owcli chats list
+owcli files list
+owcli knowledge list
+owcli memories list
+```
+
+Run `owcli --help` or `owcli <command> --help` for all command flags.
 
 ## Development
 
