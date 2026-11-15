@@ -176,7 +176,7 @@ export function RagModal({
       {tab === 'upload' && (
         <Box flexDirection="column" gap={1}>
           <Text>Enter local file path to upload, embed, and attach:</Text>
-          <Box borderStyle="round" borderColor="cyan" paddingX={1}>
+          <Box borderStyle="single" borderColor="cyan" paddingX={1}>
             <TextInput
               value={uploadPath}
               onChange={setUploadPath}

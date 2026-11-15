@@ -121,7 +121,7 @@ export function MemoriesModal({
       ) : (
         <Box flexDirection="column" gap={1}>
           <Text>{mode === 'add' ? 'New memory:' : 'Edit memory:'}</Text>
-          <Box borderStyle="round" borderColor="cyan" paddingX={1}>
+          <Box borderStyle="single" borderColor="cyan" paddingX={1}>
             <TextInput
               value={draft}
               onChange={setDraft}

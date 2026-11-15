@@ -27,47 +27,55 @@ export function StatusBar({
   selectedToolCount,
   width,
 }: StatusBarProps): React.JSX.Element {
-  const badges: string[] = [];
-  if (features.web_search) badges.push('Web');
-  if (features.code_interpreter) badges.push('Code');
-  if (features.image_generation) badges.push('Img');
-  if (features.memory) badges.push('Mem');
-  if (selectedToolCount > 0) badges.push(`Tools:${selectedToolCount}`);
-  if (attachments.length > 0) badges.push(`Files:${attachments.length}`);
+  const badges: Array<{ label: string; color: string }> = [];
+  if (features.web_search) badges.push({ label: 'Web', color: 'blue' });
+  if (features.code_interpreter) badges.push({ label: 'Code', color: 'yellow' });
+  if (features.image_generation) badges.push({ label: 'Img', color: 'magenta' });
+  if (features.memory) badges.push({ label: 'Mem', color: 'green' });
+  if (selectedToolCount > 0) badges.push({ label: `Tools:${selectedToolCount}`, color: 'cyan' });
+  if (attachments.length > 0) badges.push({ label: `RAG:${attachments.length}`, color: 'magenta' });
 
-  const titleMax = Math.max(12, Math.floor(width * 0.25));
+  const titleMax = Math.max(12, Math.floor(width * 0.24));
   const clippedTitle =
     chatTitle.length > titleMax ? `${chatTitle.slice(0, titleMax - 1)}…` : chatTitle;
 
   return (
     <Box
       borderStyle="single"
-      borderColor="cyan"
+      borderColor={isStreaming ? 'yellow' : 'cyan'}
       paddingX={1}
       justifyContent="space-between"
       width={width}
     >
       <Box gap={1}>
         <Text bold color="cyan">
-          owcli
+          ◆ owcli
         </Text>
-        <Text dimColor>|</Text>
-        <Text color="green">{modelId ?? '(no model)'}</Text>
-        <Text dimColor>|</Text>
-        <Text bold>{clippedTitle}</Text>
+        <Text dimColor>│</Text>
+        <Text bold color="green">
+          {modelId ?? '(no model)'}
+        </Text>
+        <Text dimColor>│</Text>
+        <Text color="white" bold>
+          {clippedTitle}
+        </Text>
         {isStreaming && (
           <Text color="yellow" bold>
-            {' '}
-            [streaming - Esc to stop]
+            ● streaming (Esc stop)
           </Text>
         )}
       </Box>
       <Box gap={1}>
-        {badges.length > 0 && <Text color="magenta">[{badges.join(' ')}]</Text>}
-        <Text dimColor>
+        {badges.map((b) => (
+          <Text key={b.label} color={b.color} bold>
+            [{b.label}]
+          </Text>
+        ))}
+        <Text color="blue">
           {userName ? `${userName}@` : ''}
-          {profileName} ({serverUrl.replace(/^https?:\/\//, '')})
+          {profileName}
         </Text>
+        <Text dimColor>({serverUrl.replace(/^https?:\/\//, '')})</Text>
       </Box>
     </Box>
   );

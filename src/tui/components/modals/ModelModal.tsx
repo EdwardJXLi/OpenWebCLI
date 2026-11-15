@@ -202,7 +202,7 @@ export function ModelModal({
       {tab === 'system' && (
         <Box flexDirection="column" gap={1}>
           <Text>System prompt for this chat (empty to clear):</Text>
-          <Box borderStyle="round" borderColor="cyan" paddingX={1}>
+          <Box borderStyle="single" borderColor="cyan" paddingX={1}>
             <TextInput
               value={draftSystem}
               onChange={setDraftSystem}

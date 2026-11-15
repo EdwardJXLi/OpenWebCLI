@@ -51,15 +51,21 @@ export function Composer({
     <Box
       flexDirection="column"
       borderStyle="single"
-      borderColor={focused ? 'cyan' : 'gray'}
+      borderColor={isStreaming ? 'yellow' : focused ? 'cyan' : 'gray'}
       paddingX={1}
       width={width}
     >
       {attachments.length > 0 && (
         <Box gap={1}>
-          <Text color="magenta">Attached:</Text>
+          <Text color="magenta" bold>
+            Attached:
+          </Text>
           {attachments.map((att) => (
-            <Text key={`${att.type}:${att.id}`} color="yellow">
+            <Text
+              key={`${att.type}:${att.id}`}
+              color={att.type === 'collection' ? 'blue' : 'yellow'}
+              bold
+            >
               [{att.type === 'collection' ? 'KB' : 'File'}: {att.name ?? att.id}]
             </Text>
           ))}
@@ -67,8 +73,8 @@ export function Composer({
       )}
 
       <Box>
-        <Text bold color={focused ? 'cyan' : 'gray'}>
-          {isStreaming ? '… ' : '> '}
+        <Text bold color={isStreaming ? 'yellow' : focused ? 'cyan' : 'gray'}>
+          {isStreaming ? '◌ ' : '❯ '}
         </Text>
         <TextInput
           value={value}
@@ -84,7 +90,16 @@ export function Composer({
       </Box>
 
       {matchingCommands.length > 0 && (
-        <Text dimColor>Commands: {matchingCommands.join('  ')}</Text>
+        <Box gap={2}>
+          <Text color="yellow" bold>
+            Commands:
+          </Text>
+          {matchingCommands.map((cmd) => (
+            <Text key={cmd} color="cyan">
+              {cmd}
+            </Text>
+          ))}
+        </Box>
       )}
     </Box>
   );

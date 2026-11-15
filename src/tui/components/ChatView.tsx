@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
-import { getSiblingsInfo } from '../../api/chatTree.js';
+import {
+  getMessageReasoning,
+  getMessageText,
+  getMessageToolCalls,
+  getSiblingsInfo,
+} from '../../api/chatTree.js';
 import type { ChatMessageNode, ChatObject } from '../../api/types.js';
 import { renderMarkdown } from '../utils/markdown.js';
 import { TextInput } from './TextInput.js';
@@ -16,6 +21,11 @@ export interface ChatViewProps {
   onRegenerateMessage: (assistantMessageId: string) => void;
   onSwitchBranch: (messageId: string, direction: 'prev' | 'next') => void;
   onCopyMessage: (content: string) => void;
+}
+
+interface RenderedLine {
+  key: string;
+  node: React.ReactNode;
 }
 
 export function ChatView({
@@ -38,7 +48,8 @@ export function ChatView({
 
   const safeMsgIdx = Math.min(selectedMsgIdx, Math.max(0, messages.length - 1));
   const selectedMsg = messages[safeMsgIdx];
-  const contentWidth = Math.max(24, width - 6);
+  const innerWidth = Math.max(24, width - 4);
+  const contentWidth = Math.max(20, innerWidth - 4);
 
   useInput(
     (input, key) => {
@@ -94,7 +105,7 @@ export function ChatView({
         return;
       }
       if (input === 'y') {
-        onCopyMessage(selectedMsg.content);
+        onCopyMessage(getMessageText(selectedMsg));
         return;
       }
       if (input === 'g' && selectedMsg.role === 'assistant') {
@@ -109,78 +120,256 @@ export function ChatView({
     { isActive: focused },
   );
 
-  const renderedLines = useMemo(() => {
+  const renderedLines = useMemo<RenderedLine[]>(() => {
     if (messages.length === 0) {
       return [
-        '',
-        '  Start a conversation by typing below.',
-        '  Tips: /help for commands, Ctrl+M for models, Ctrl+B for sidebar, Tab to switch focus.',
+        { key: 'empty-0', node: <Text> </Text> },
+        {
+          key: 'empty-1',
+          node: (
+            <Text>
+              {'  '}
+              <Text bold color="cyan">
+                ◆ OpenWebCLI
+              </Text>
+            </Text>
+          ),
+        },
+        { key: 'empty-2', node: <Text> </Text> },
+        {
+          key: 'empty-3',
+          node: (
+            <Text>
+              {'  '}
+              <Text color="green" bold>
+                Ctrl+M
+              </Text>
+              <Text> switch model   </Text>
+              <Text color="cyan" bold>
+                Ctrl+K
+              </Text>
+              <Text> command palette   </Text>
+              <Text color="yellow" bold>
+                Ctrl+B
+              </Text>
+              <Text> toggle sidebar</Text>
+            </Text>
+          ),
+        },
+        {
+          key: 'empty-4',
+          node: (
+            <Text>
+              {'  '}
+              <Text color="magenta" bold>
+                /knowledge
+              </Text>
+              <Text> attach RAG   </Text>
+              <Text color="blue" bold>
+                /tools
+              </Text>
+              <Text> web &amp; tools   </Text>
+              <Text color="gray" bold>
+                Tab
+              </Text>
+              <Text> switch pane focus</Text>
+            </Text>
+          ),
+        },
       ];
     }
 
-    const lines: string[] = [];
+    const lines: RenderedLine[] = [];
+
     messages.forEach((msg, idx) => {
       const isSelected = focused && idx === safeMsgIdx;
       const branch = getSiblingsInfo(chat, msg.id);
       const branchLabel = branch.total > 1 ? ` [${branch.index + 1}/${branch.total}]` : '';
-      const roleTag =
-        msg.role === 'user'
-          ? 'YOU'
-          : msg.role === 'assistant'
-            ? msg.modelName ?? msg.model ?? 'ASSISTANT'
-            : 'SYSTEM';
-      const marker = isSelected ? '▶ ' : '';
-      const header = `${marker}${roleTag}${branchLabel}`;
+      const isUser = msg.role === 'user';
+      const isAssistant = msg.role === 'assistant';
+      const roleTag = isUser
+        ? 'You'
+        : isAssistant
+          ? msg.modelName ?? msg.model ?? 'Assistant'
+          : 'System';
+      const roleColor = isUser ? 'cyan' : isAssistant ? 'green' : 'yellow';
+      const roleGlyph = isUser ? '●' : isAssistant ? '◆' : '◈';
+      const timeLabel = msg.timestamp
+        ? new Date(msg.timestamp * 1000).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '';
 
-      lines.push(header);
+      const headerPrefixLen = 2 + (roleTag.length + 2) + branchLabel.length + 2;
+      const timeWidth = timeLabel ? timeLabel.length + 1 : 0;
+      const ruleWidth = Math.max(4, innerWidth - headerPrefixLen - timeWidth);
+
+      lines.push({
+        key: `${msg.id}:hdr`,
+        node: (
+          <Text>
+            <Text color={isSelected ? 'yellow' : roleColor} bold>
+              {isSelected ? '▶ ' : `${roleGlyph} `}
+            </Text>
+            <Text color={roleColor} bold inverse={isSelected}>
+              {` ${roleTag} `}
+            </Text>
+            {branchLabel && (
+              <Text color="magenta" bold>
+                {branchLabel}
+              </Text>
+            )}
+            <Text dimColor>{` ${'─'.repeat(ruleWidth)} `}</Text>
+            {timeLabel && <Text dimColor>{timeLabel}</Text>}
+          </Text>
+        ),
+      });
 
       if (msg.files && msg.files.length > 0) {
         const names = msg.files.map((f) => f.name ?? f.id).join(', ');
-        lines.push(`  [attached: ${names}]`);
+        lines.push({
+          key: `${msg.id}:files`,
+          node: (
+            <Text color="magenta">
+              {'  '}📎 Attached: {names}
+            </Text>
+          ),
+        });
       }
 
       if (msg.statusHistory && msg.statusHistory.length > 0) {
         const lastStatus = msg.statusHistory[msg.statusHistory.length - 1];
         if (lastStatus?.description) {
-          lines.push(`  [status: ${lastStatus.description}]`);
+          lines.push({
+            key: `${msg.id}:status`,
+            node: (
+              <Text color="blue" italic>
+                {'  '}↻ {lastStatus.description}
+              </Text>
+            ),
+          });
         }
       }
 
-      if (msg.reasoning_content) {
+      const toolCalls = getMessageToolCalls(msg);
+      if (toolCalls.length > 0) {
+        toolCalls.forEach((tc, tcIdx) => {
+          lines.push({
+            key: `${msg.id}:tool-${tcIdx}`,
+            node: (
+              <Text color="magenta">
+                {'  '}⚙ Tool: <Text bold>{tc.name}</Text>
+                {tc.status ? <Text dimColor>{` (${tc.status})`}</Text> : null}
+              </Text>
+            ),
+          });
+        });
+      }
+
+      const reasoningText = getMessageReasoning(msg);
+      if (reasoningText) {
         if (showReasoning) {
-          lines.push('  <thinking>');
-          for (const rLine of msg.reasoning_content.split('\n')) {
-            lines.push(`  ${rLine}`);
-          }
-          lines.push('  </thinking>');
+          lines.push({
+            key: `${msg.id}:think-open`,
+            node: <Text color="yellow" dimColor>{'  ┌─ thinking'}</Text>,
+          });
+          reasoningText.split('\n').forEach((rLine, rIdx) => {
+            lines.push({
+              key: `${msg.id}:think-${rIdx}`,
+              node: (
+                <Text dimColor italic>
+                  <Text color="yellow">{'  │ '}</Text>
+                  {rLine}
+                </Text>
+              ),
+            });
+          });
+          lines.push({
+            key: `${msg.id}:think-close`,
+            node: <Text color="yellow" dimColor>{'  └────────────'}</Text>,
+          });
         } else {
-          lines.push(`  [thinking hidden (${msg.reasoning_content.length} chars) - press t in ChatView]`);
+          lines.push({
+            key: `${msg.id}:think-hidden`,
+            node: (
+              <Text color="yellow" dimColor italic>
+                {'  '}◇ Thinking ({reasoningText.length} chars — press t in ChatView to expand)
+              </Text>
+            ),
+          });
         }
       }
 
-      if (typeof msg.error === 'object' && msg.error?.content) {
-        lines.push(`  Error: ${msg.error.content}`);
-      } else if (msg.content) {
-        const formatted = renderMarkdown(msg.content, contentWidth);
-        for (const l of formatted.split('\n')) {
-          lines.push(`  ${l}`);
-        }
+      const errorText =
+        typeof msg.error === 'object' && msg.error
+          ? msg.error.content
+          : msg.error
+            ? 'Generation failed'
+            : '';
+      const displayText = getMessageText(msg);
+
+      if (errorText) {
+        lines.push({
+          key: `${msg.id}:err`,
+          node: (
+            <Text color="red" bold>
+              {'  '}✖ Error: {errorText}
+            </Text>
+          ),
+        });
+      } else if (displayText) {
+        const formatted = renderMarkdown(displayText, contentWidth);
+        formatted.split('\n').forEach((l, lineIdx) => {
+          lines.push({
+            key: `${msg.id}:body-${lineIdx}`,
+            node: (
+              <Text>
+                <Text color={roleColor} dimColor>
+                  {'  │ '}
+                </Text>
+                {l}
+              </Text>
+            ),
+          });
+        });
       } else if (isStreaming && idx === messages.length - 1) {
-        lines.push('  ▌');
+        lines.push({
+          key: `${msg.id}:cursor`,
+          node: (
+            <Text color="yellow" bold>
+              {'  │ ▌'}
+            </Text>
+          ),
+        });
       }
 
       if (msg.sources && msg.sources.length > 0) {
         const sourceNames = msg.sources
           .map((s) => s.source?.name ?? s.source?.url ?? s.source?.id ?? 'source')
           .slice(0, 5);
-        lines.push(`  Sources: ${sourceNames.join(' | ')}`);
+        lines.push({
+          key: `${msg.id}:sources`,
+          node: (
+            <Text color="blue">
+              {'  '}Sources: {sourceNames.join(' · ')}
+            </Text>
+          ),
+        });
       }
 
       if (msg.usage?.total_tokens) {
-        lines.push(`  [tokens: ${msg.usage.total_tokens}]`);
+        lines.push({
+          key: `${msg.id}:usage`,
+          node: (
+            <Text dimColor>
+              {'  '}tokens: {msg.usage.total_tokens}
+            </Text>
+          ),
+        });
       }
 
-      lines.push('');
+      lines.push({ key: `${msg.id}:gap`, node: <Text> </Text> });
     });
 
     return lines;
@@ -190,6 +379,7 @@ export function ChatView({
     safeMsgIdx,
     chat,
     showReasoning,
+    innerWidth,
     contentWidth,
     isStreaming,
   ]);
@@ -210,16 +400,18 @@ export function ChatView({
       paddingX={1}
     >
       <Box flexDirection="column" flexGrow={1}>
-        {visibleLines.map((line, i) => (
-          <Text key={`${startLine + i}`} wrap="truncate-end">
-            {line}
-          </Text>
+        {visibleLines.map((line) => (
+          <Box key={line.key} width={innerWidth}>
+            {line.node}
+          </Box>
         ))}
       </Box>
 
       {editingId ? (
-        <Box borderStyle="round" borderColor="yellow" paddingX={1}>
-          <Text color="yellow">Edit msg: </Text>
+        <Box borderStyle="single" borderColor="yellow" paddingX={1}>
+          <Text color="yellow" bold>
+            Edit:{' '}
+          </Text>
           <TextInput
             value={editDraft}
             onChange={setEditDraft}
@@ -234,12 +426,16 @@ export function ChatView({
         </Box>
       ) : (
         <Box justifyContent="space-between">
-          <Text dimColor>
+          <Text dimColor={!focused} color={focused ? 'cyan' : undefined}>
             {focused
-              ? 'j/k:scroll p/n:select msg [/]:branch g:regen e:edit y:copy t:thinking G:bottom'
+              ? 'j/k:scroll  p/n:msg  [/]:branch  g:regen  e:edit  y:copy  t:thinking  G:bottom'
               : 'Tab: focus messages'}
           </Text>
-          {clampedOffset > 0 && <Text color="yellow">+{clampedOffset} lines</Text>}
+          {clampedOffset > 0 && (
+            <Text color="yellow" bold>
+              ↑ {clampedOffset} lines
+            </Text>
+          )}
         </Box>
       )}
     </Box>

@@ -18,10 +18,12 @@ export function ModalFrame({
   height,
   children,
 }: ModalFrameProps): React.JSX.Element {
+  const divider = '─'.repeat(Math.max(12, width - 4));
+
   return (
     <Box
       flexDirection="column"
-      borderStyle="double"
+      borderStyle="single"
       borderColor="cyan"
       paddingX={1}
       width={width}
@@ -29,17 +31,22 @@ export function ModalFrame({
     >
       <Box justifyContent="space-between">
         <Text bold color="cyan">
-          {title}
+          ◆ {title}
         </Text>
-        {subtitle && <Text dimColor>{subtitle}</Text>}
+        {subtitle && <Text color="blue">{subtitle}</Text>}
       </Box>
+
+      <Text dimColor>{divider}</Text>
 
       <Box flexDirection="column" flexGrow={1} marginY={1}>
         {children}
       </Box>
 
-      <Box>
-        <Text dimColor>{footer}</Text>
+      <Box flexDirection="column">
+        <Text dimColor>{divider}</Text>
+        <Text color="cyan" dimColor>
+          {footer}
+        </Text>
       </Box>
     </Box>
   );

@@ -343,9 +343,15 @@ export function Sidebar({
           Chats
         </Text>
         <Box gap={1}>
-          <Text color={filter === 'all' ? 'cyan' : 'gray'}>1:All</Text>
-          <Text color={filter === 'pinned' ? 'cyan' : 'gray'}>2:Pin</Text>
-          <Text color={filter === 'archived' ? 'cyan' : 'gray'}>3:Arch</Text>
+          <Text color={filter === 'all' ? 'cyan' : 'gray'} bold={filter === 'all'}>
+            1:All
+          </Text>
+          <Text color={filter === 'pinned' ? 'yellow' : 'gray'} bold={filter === 'pinned'}>
+            2:Pin
+          </Text>
+          <Text color={filter === 'archived' ? 'magenta' : 'gray'} bold={filter === 'archived'}>
+            3:Arch
+          </Text>
         </Box>
       </Box>
 
@@ -394,9 +400,15 @@ export function Sidebar({
             const maxChars = Math.max(8, width - 5);
 
             if (row.kind === 'section') {
+              const secColor =
+                row.label === 'Pinned'
+                  ? 'yellow'
+                  : row.label === 'Folders'
+                    ? 'blue'
+                    : 'cyan';
               return (
-                <Text key={row.id} dimColor bold>
-                  {row.label}
+                <Text key={row.id} color={secColor} bold dimColor={!focused}>
+                  ─ {row.label} ─
                 </Text>
               );
             }
@@ -422,11 +434,11 @@ export function Sidebar({
               }
               const indent = '  '.repeat(row.depth);
               const arrow = row.expanded ? '▾' : '▸';
-              const label = `${indent}${arrow} [${row.folder.name}] (${row.count})`;
+              const label = `${indent}${arrow} ${row.folder.name} (${row.count})`;
               const clipped =
                 label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
               return (
-                <Text key={row.id} inverse={isSelected} color="yellow" wrap="truncate">
+                <Text key={row.id} inverse={isSelected} color="yellow" bold wrap="truncate">
                   {clipped}
                 </Text>
               );
@@ -454,7 +466,7 @@ export function Sidebar({
             }
 
             const indent = '  '.repeat(row.depth);
-            const prefix = `${indent}${row.pinned ? '*' : ''}${isActive ? '> ' : '  '}`;
+            const prefix = `${indent}${row.pinned ? '★ ' : isActive ? '● ' : '  '}`;
             const label = `${prefix}${chat.title}`;
             const clipped =
               label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
@@ -463,7 +475,8 @@ export function Sidebar({
               <Text
                 key={row.id}
                 inverse={isSelected}
-                color={isActive ? 'cyan' : undefined}
+                color={isActive ? 'cyan' : row.pinned ? 'yellow' : undefined}
+                bold={isActive}
                 wrap="truncate"
               >
                 {clipped}
@@ -475,11 +488,13 @@ export function Sidebar({
 
       <Box>
         {confirmDelete ? (
-          <Text color="red">
+          <Text color="red" bold>
             Delete {confirmDelete.kind}? (y/N)
           </Text>
         ) : (
-          <Text dimColor>p:pin a:arch m:move r:ren d:del</Text>
+          <Text dimColor={!focused} color={focused ? 'cyan' : undefined}>
+            p:pin a:arch m:move r:ren d:del
+          </Text>
         )}
       </Box>
     </Box>
