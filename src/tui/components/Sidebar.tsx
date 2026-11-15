@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { ChatTitleIdResponse, FolderItem } from '../../api/types.js';
 import { TextInput } from './TextInput.js';
@@ -79,6 +79,7 @@ export function Sidebar({
   onMoveChatFolder,
 }: SidebarProps): React.JSX.Element {
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
   const [searching, setSearching] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -210,14 +211,38 @@ export function Sidebar({
 
   const selectedRow = rows[safeIndex];
 
-  const moveSelection = (delta: 1 | -1) => {
+  // Keep selected row within the visible viewport
+  const listViewport = Math.max(3, height - 6);
+  const maxScrollTop = Math.max(0, rows.length - listViewport);
+  const clampedScrollTop = Math.min(scrollTop, maxScrollTop);
+
+  const ensureVisible = (idx: number) => {
+    setScrollTop((prev) => {
+      const top = Math.min(prev, maxScrollTop);
+      if (idx < top) {
+        // Include preceding section header if directly above
+        if (idx > 0 && rows[idx - 1]?.kind === 'section' && idx - 1 < top) {
+          return idx - 1;
+        }
+        return idx;
+      }
+      if (idx >= top + listViewport) {
+        return Math.min(maxScrollTop, idx - listViewport + 1);
+      }
+      return top;
+    });
+  };
+
+  const moveSelection = (delta: number) => {
     if (selectableIndices.length === 0) return;
     const pos = selectableIndices.indexOf(safeIndex);
     const nextPos =
       pos === -1
         ? 0
         : Math.max(0, Math.min(selectableIndices.length - 1, pos + delta));
-    setSelectedIndex(selectableIndices[nextPos]!);
+    const nextIdx = selectableIndices[nextPos]!;
+    setSelectedIndex(nextIdx);
+    ensureVisible(nextIdx);
   };
 
   useInput(
@@ -253,6 +278,29 @@ export function Sidebar({
         moveSelection(1);
         return;
       }
+      if (key.pageUp) {
+        moveSelection(-Math.max(3, listViewport - 1));
+        return;
+      }
+      if (key.pageDown) {
+        moveSelection(Math.max(3, listViewport - 1));
+        return;
+      }
+      if (key.home) {
+        if (selectableIndices[0] !== undefined) {
+          setSelectedIndex(selectableIndices[0]);
+          setScrollTop(0);
+        }
+        return;
+      }
+      if (key.end || input === 'G') {
+        const last = selectableIndices[selectableIndices.length - 1];
+        if (last !== undefined) {
+          setSelectedIndex(last);
+          ensureVisible(last);
+        }
+        return;
+      }
       if (key.return && selectedRow) {
         if (selectedRow.kind === 'folder') {
           onToggleFolder(selectedRow.folder);
@@ -281,16 +329,19 @@ export function Sidebar({
       if (input === '1') {
         onChangeFilter('all');
         setSelectedIndex(0);
+        setScrollTop(0);
         return;
       }
       if (input === '2') {
         onChangeFilter('pinned');
         setSelectedIndex(0);
+        setScrollTop(0);
         return;
       }
       if (input === '3') {
         onChangeFilter('archived');
         setSelectedIndex(0);
+        setScrollTop(0);
         return;
       }
       if (selectedRow?.kind === 'chat') {
@@ -322,12 +373,8 @@ export function Sidebar({
     { isActive: focused },
   );
 
-  const listViewport = Math.max(3, height - (creatingFolder ? 8 : 7));
-  const start = Math.max(
-    0,
-    Math.min(safeIndex - Math.floor(listViewport / 2), rows.length - listViewport),
-  );
-  const visible = rows.slice(start, start + listViewport);
+  const innerWidth = Math.max(10, width - 4);
+  const visible = rows.slice(clampedScrollTop, clampedScrollTop + listViewport);
 
   return (
     <Box
@@ -338,8 +385,8 @@ export function Sidebar({
       borderColor={focused ? 'cyan' : 'gray'}
       paddingX={1}
     >
-      <Box justifyContent="space-between">
-        <Text bold color={focused ? 'cyan' : 'white'}>
+      <Box justifyContent="space-between" width={innerWidth} height={1}>
+        <Text bold color={focused ? 'cyan' : 'white'} wrap="truncate">
           Chats
         </Text>
         <Box gap={1}>
@@ -355,9 +402,9 @@ export function Sidebar({
         </Box>
       </Box>
 
-      <Box marginBottom={0}>
+      <Box width={innerWidth} height={1}>
         {searching ? (
-          <Box>
+          <Box width={innerWidth}>
             <Text color="yellow">/ </Text>
             <TextInput
               value={searchQuery}
@@ -368,8 +415,8 @@ export function Sidebar({
             />
           </Box>
         ) : creatingFolder ? (
-          <Box>
-            <Text color="yellow">+Folder: </Text>
+          <Box width={innerWidth}>
+            <Text color="yellow">+Dir: </Text>
             <TextInput
               value={newFolderName}
               onChange={setNewFolderName}
@@ -384,20 +431,20 @@ export function Sidebar({
             />
           </Box>
         ) : (
-          <Text dimColor>
-            {searchQuery ? `Filter: "${searchQuery}" (/ edit)` : '/ search  n chat  N folder'}
+          <Text dimColor wrap="truncate-end">
+            {searchQuery ? `Filter: "${searchQuery}" (/ edit)` : '/:find n:new N:dir'}
           </Text>
         )}
       </Box>
 
-      <Box flexDirection="column" flexGrow={1} marginTop={1}>
+      <Box flexDirection="column" flexGrow={1} marginTop={1} height={listViewport}>
         {visible.length === 0 ? (
           <Text dimColor>No chats</Text>
         ) : (
           visible.map((row, idx) => {
-            const actualIdx = start + idx;
+            const actualIdx = clampedScrollTop + idx;
             const isSelected = focused && actualIdx === safeIndex;
-            const maxChars = Math.max(8, width - 5);
+            const maxChars = Math.max(8, innerWidth - 1);
 
             if (row.kind === 'section') {
               const secColor =
@@ -407,7 +454,7 @@ export function Sidebar({
                     ? 'blue'
                     : 'cyan';
               return (
-                <Text key={row.id} color={secColor} bold dimColor={!focused}>
+                <Text key={row.id} color={secColor} bold dimColor={!focused} wrap="truncate-end">
                   ─ {row.label} ─
                 </Text>
               );
@@ -416,7 +463,7 @@ export function Sidebar({
             if (row.kind === 'folder') {
               if (renamingTarget?.kind === 'folder' && renamingTarget.id === row.folder.id) {
                 return (
-                  <Box key={row.id}>
+                  <Box key={row.id} width={innerWidth} height={1}>
                     <Text color="yellow">Ren: </Text>
                     <TextInput
                       value={renameText}
@@ -438,7 +485,7 @@ export function Sidebar({
               const clipped =
                 label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
               return (
-                <Text key={row.id} inverse={isSelected} color="yellow" bold wrap="truncate">
+                <Text key={row.id} inverse={isSelected} color="yellow" bold wrap="truncate-end">
                   {clipped}
                 </Text>
               );
@@ -448,7 +495,7 @@ export function Sidebar({
             const isActive = chat.id === activeChatId;
             if (renamingTarget?.kind === 'chat' && renamingTarget.id === chat.id) {
               return (
-                <Box key={row.id}>
+                <Box key={row.id} width={innerWidth} height={1}>
                   <Text color="yellow">Ren: </Text>
                   <TextInput
                     value={renameText}
@@ -477,7 +524,7 @@ export function Sidebar({
                 inverse={isSelected}
                 color={isActive ? 'cyan' : row.pinned ? 'yellow' : undefined}
                 bold={isActive}
-                wrap="truncate"
+                wrap="truncate-end"
               >
                 {clipped}
               </Text>
@@ -486,14 +533,14 @@ export function Sidebar({
         )}
       </Box>
 
-      <Box>
+      <Box width={innerWidth} height={1}>
         {confirmDelete ? (
-          <Text color="red" bold>
+          <Text color="red" bold wrap="truncate-end">
             Delete {confirmDelete.kind}? (y/N)
           </Text>
         ) : (
-          <Text dimColor={!focused} color={focused ? 'cyan' : undefined}>
-            p:pin a:arch m:move r:ren d:del
+          <Text dimColor={!focused} color={focused ? 'cyan' : undefined} wrap="truncate-end">
+            {focused ? '↑↓:pick ⏎:open p:pin m:dir' : 'Tab:chats'}
           </Text>
         )}
       </Box>

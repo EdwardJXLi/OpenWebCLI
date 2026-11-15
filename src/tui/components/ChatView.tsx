@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import {
   getMessageReasoning,
@@ -11,10 +11,12 @@ import { renderMarkdown } from '../utils/markdown.js';
 import { TextInput } from './TextInput.js';
 
 export interface ChatViewProps {
+  chatKey: string;
   chat: ChatObject;
   messages: ChatMessageNode[];
   isStreaming: boolean;
   focused: boolean;
+  allowArrowScroll?: boolean;
   width: number;
   height: number;
   onEditUserMessage: (messageId: string, newContent: string) => void;
@@ -29,10 +31,12 @@ interface RenderedLine {
 }
 
 export function ChatView({
+  chatKey,
   chat,
   messages,
   isStreaming,
   focused,
+  allowArrowScroll = false,
   width,
   height,
   onEditUserMessage,
@@ -51,74 +55,11 @@ export function ChatView({
   const innerWidth = Math.max(24, width - 4);
   const contentWidth = Math.max(20, innerWidth - 4);
 
-  useInput(
-    (input, key) => {
-      if (editingId) {
-        if (key.escape) {
-          setEditingId(null);
-        }
-        return;
-      }
-
-      if (key.upArrow || input === 'k') {
-        setScrollOffset((s) => s + 3);
-        return;
-      }
-      if (key.downArrow || input === 'j') {
-        setScrollOffset((s) => Math.max(0, s - 3));
-        return;
-      }
-      if (key.pageUp) {
-        setScrollOffset((s) => s + Math.max(5, height - 6));
-        return;
-      }
-      if (key.pageDown) {
-        setScrollOffset((s) => Math.max(0, s - Math.max(5, height - 6)));
-        return;
-      }
-      if (input === 'G') {
-        setScrollOffset(0);
-        setSelectedMsgIdx(Math.max(0, messages.length - 1));
-        return;
-      }
-      if (input === 'p') {
-        setSelectedMsgIdx((i) => Math.max(0, i - 1));
-        return;
-      }
-      if (input === 'n') {
-        setSelectedMsgIdx((i) => Math.min(Math.max(0, messages.length - 1), i + 1));
-        return;
-      }
-      if (input === 't') {
-        setShowReasoning((v) => !v);
-        return;
-      }
-      if (!selectedMsg || isStreaming) {
-        return;
-      }
-      if (input === '[' || key.leftArrow) {
-        onSwitchBranch(selectedMsg.id, 'prev');
-        return;
-      }
-      if (input === ']' || key.rightArrow) {
-        onSwitchBranch(selectedMsg.id, 'next');
-        return;
-      }
-      if (input === 'y') {
-        onCopyMessage(getMessageText(selectedMsg));
-        return;
-      }
-      if (input === 'g' && selectedMsg.role === 'assistant') {
-        onRegenerateMessage(selectedMsg.id);
-        return;
-      }
-      if (input === 'e' && selectedMsg.role === 'user') {
-        setEditingId(selectedMsg.id);
-        setEditDraft(selectedMsg.content);
-      }
-    },
-    { isActive: focused },
-  );
+  useEffect(() => {
+    setScrollOffset(0);
+    setSelectedMsgIdx(Math.max(0, messages.length - 1));
+    setEditingId(null);
+  }, [chatKey]);
 
   const renderedLines = useMemo<RenderedLine[]>(() => {
     if (messages.length === 0) {
@@ -127,7 +68,7 @@ export function ChatView({
         {
           key: 'empty-1',
           node: (
-            <Text>
+            <Text wrap="truncate-end">
               {'  '}
               <Text bold color="cyan">
                 ◆ OpenWebCLI
@@ -139,7 +80,7 @@ export function ChatView({
         {
           key: 'empty-3',
           node: (
-            <Text>
+            <Text wrap="truncate-end">
               {'  '}
               <Text color="green" bold>
                 Ctrl+M
@@ -159,7 +100,7 @@ export function ChatView({
         {
           key: 'empty-4',
           node: (
-            <Text>
+            <Text wrap="truncate-end">
               {'  '}
               <Text color="magenta" bold>
                 /knowledge
@@ -208,7 +149,7 @@ export function ChatView({
       lines.push({
         key: `${msg.id}:hdr`,
         node: (
-          <Text>
+          <Text wrap="truncate-end">
             <Text color={isSelected ? 'yellow' : roleColor} bold>
               {isSelected ? '▶ ' : `${roleGlyph} `}
             </Text>
@@ -231,7 +172,7 @@ export function ChatView({
         lines.push({
           key: `${msg.id}:files`,
           node: (
-            <Text color="magenta">
+            <Text color="magenta" wrap="truncate-end">
               {'  '}📎 Attached: {names}
             </Text>
           ),
@@ -244,7 +185,7 @@ export function ChatView({
           lines.push({
             key: `${msg.id}:status`,
             node: (
-              <Text color="blue" italic>
+              <Text color="blue" italic wrap="truncate-end">
                 {'  '}↻ {lastStatus.description}
               </Text>
             ),
@@ -258,7 +199,7 @@ export function ChatView({
           lines.push({
             key: `${msg.id}:tool-${tcIdx}`,
             node: (
-              <Text color="magenta">
+              <Text color="magenta" wrap="truncate-end">
                 {'  '}⚙ Tool: <Text bold>{tc.name}</Text>
                 {tc.status ? <Text dimColor>{` (${tc.status})`}</Text> : null}
               </Text>
@@ -272,13 +213,17 @@ export function ChatView({
         if (showReasoning) {
           lines.push({
             key: `${msg.id}:think-open`,
-            node: <Text color="yellow" dimColor>{'  ┌─ thinking'}</Text>,
+            node: (
+              <Text color="yellow" dimColor wrap="truncate-end">
+                {'  ┌─ thinking'}
+              </Text>
+            ),
           });
           reasoningText.split('\n').forEach((rLine, rIdx) => {
             lines.push({
               key: `${msg.id}:think-${rIdx}`,
               node: (
-                <Text dimColor italic>
+                <Text dimColor italic wrap="truncate-end">
                   <Text color="yellow">{'  │ '}</Text>
                   {rLine}
                 </Text>
@@ -287,13 +232,17 @@ export function ChatView({
           });
           lines.push({
             key: `${msg.id}:think-close`,
-            node: <Text color="yellow" dimColor>{'  └────────────'}</Text>,
+            node: (
+              <Text color="yellow" dimColor wrap="truncate-end">
+                {'  └────────────'}
+              </Text>
+            ),
           });
         } else {
           lines.push({
             key: `${msg.id}:think-hidden`,
             node: (
-              <Text color="yellow" dimColor italic>
+              <Text color="yellow" dimColor italic wrap="truncate-end">
                 {'  '}◇ Thinking ({reasoningText.length} chars — press t in ChatView to expand)
               </Text>
             ),
@@ -313,7 +262,7 @@ export function ChatView({
         lines.push({
           key: `${msg.id}:err`,
           node: (
-            <Text color="red" bold>
+            <Text color="red" bold wrap="truncate-end">
               {'  '}✖ Error: {errorText}
             </Text>
           ),
@@ -324,7 +273,7 @@ export function ChatView({
           lines.push({
             key: `${msg.id}:body-${lineIdx}`,
             node: (
-              <Text>
+              <Text wrap="truncate-end">
                 <Text color={roleColor} dimColor>
                   {'  │ '}
                 </Text>
@@ -351,7 +300,7 @@ export function ChatView({
         lines.push({
           key: `${msg.id}:sources`,
           node: (
-            <Text color="blue">
+            <Text color="blue" wrap="truncate-end">
               {'  '}Sources: {sourceNames.join(' · ')}
             </Text>
           ),
@@ -362,7 +311,7 @@ export function ChatView({
         lines.push({
           key: `${msg.id}:usage`,
           node: (
-            <Text dimColor>
+            <Text dimColor wrap="truncate-end">
               {'  '}tokens: {msg.usage.total_tokens}
             </Text>
           ),
@@ -390,6 +339,104 @@ export function ChatView({
   const startLine = Math.max(0, renderedLines.length - viewportHeight - clampedOffset);
   const visibleLines = renderedLines.slice(startLine, startLine + viewportHeight);
 
+  const scrollBy = (delta: number) => {
+    setScrollOffset((s) => Math.max(0, Math.min(maxOffset, Math.min(s, maxOffset) + delta)));
+  };
+
+  useInput(
+    (input, key) => {
+      if (editingId) {
+        if (key.escape) {
+          setEditingId(null);
+        }
+        return;
+      }
+
+      if (key.upArrow) {
+        scrollBy(2);
+        return;
+      }
+      if (key.downArrow) {
+        scrollBy(-2);
+        return;
+      }
+      if (key.pageUp) {
+        scrollBy(Math.max(4, viewportHeight - 2));
+        return;
+      }
+      if (key.pageDown) {
+        scrollBy(-Math.max(4, viewportHeight - 2));
+        return;
+      }
+      if (key.home) {
+        setScrollOffset(maxOffset);
+        return;
+      }
+      if (key.end) {
+        setScrollOffset(0);
+        return;
+      }
+
+      if (!focused) {
+        return;
+      }
+
+      if (input === 'k') {
+        scrollBy(2);
+        return;
+      }
+      if (input === 'j') {
+        scrollBy(-2);
+        return;
+      }
+      if (input === 'G') {
+        setScrollOffset(0);
+        setSelectedMsgIdx(Math.max(0, messages.length - 1));
+        return;
+      }
+      if (input === 'p') {
+        setSelectedMsgIdx((i) => Math.max(0, i - 1));
+        return;
+      }
+      if (input === 'n') {
+        setSelectedMsgIdx((i) => Math.min(Math.max(0, messages.length - 1), i + 1));
+        return;
+      }
+      if (input === 't') {
+        setShowReasoning((v) => !v);
+        return;
+      }
+      if (!selectedMsg || isStreaming) {
+        return;
+      }
+      if (input === '[' || key.leftArrow) {
+        onSwitchBranch(selectedMsg.id, 'prev');
+        return;
+      }
+      if (input === ']' || key.rightArrow) {
+        onSwitchBranch(selectedMsg.id, 'next');
+        return;
+      }
+      if (input === 'y') {
+        onCopyMessage(getMessageText(selectedMsg));
+        return;
+      }
+      if (input === 'g' && selectedMsg.role === 'assistant') {
+        onRegenerateMessage(selectedMsg.id);
+        return;
+      }
+      if (input === 'e' && selectedMsg.role === 'user') {
+        setEditingId(selectedMsg.id);
+        setEditDraft(getMessageText(selectedMsg));
+      }
+    },
+    { isActive: focused || allowArrowScroll },
+  );
+
+  const footerText = focused
+    ? '↑/↓/j/k:scroll  p/n:msg  [/]:branch  g:regen  e:edit  y:copy  t:think  G:end'
+    : '↑/↓:scroll  Tab:focus chat';
+
   return (
     <Box
       flexDirection="column"
@@ -399,9 +446,9 @@ export function ChatView({
       borderColor={focused ? 'cyan' : 'gray'}
       paddingX={1}
     >
-      <Box flexDirection="column" flexGrow={1}>
+      <Box flexDirection="column" flexGrow={1} height={viewportHeight}>
         {visibleLines.map((line) => (
-          <Box key={line.key} width={innerWidth}>
+          <Box key={line.key} width={innerWidth} height={1}>
             {line.node}
           </Box>
         ))}
@@ -425,15 +472,13 @@ export function ChatView({
           />
         </Box>
       ) : (
-        <Box justifyContent="space-between">
-          <Text dimColor={!focused} color={focused ? 'cyan' : undefined}>
-            {focused
-              ? 'j/k:scroll  p/n:msg  [/]:branch  g:regen  e:edit  y:copy  t:thinking  G:bottom'
-              : 'Tab: focus messages'}
+        <Box justifyContent="space-between" width={innerWidth} height={1}>
+          <Text dimColor={!focused} color={focused ? 'cyan' : undefined} wrap="truncate-end">
+            {footerText}
           </Text>
           {clampedOffset > 0 && (
             <Text color="yellow" bold>
-              ↑ {clampedOffset} lines
+              {` ↑${clampedOffset}`}
             </Text>
           )}
         </Box>

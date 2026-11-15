@@ -128,7 +128,6 @@ export function App({
   const [composerValue, setComposerValue] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-
   const abortRef = useRef<AbortController | null>(null);
 
   const flashNotice = useCallback((msg: string) => {
@@ -668,6 +667,17 @@ export function App({
     ],
   );
 
+  const activeBranch = useMemo(() => getActiveBranch(chatObj), [chatObj]);
+  const statusHeight = 3;
+  const noticeHeight = notice ? 1 : 0;
+  const composerHeight = attachments.length > 0 || composerValue.startsWith('/') ? 5 : 4;
+  const bodyHeight = Math.max(8, rows - statusHeight - composerHeight - noticeHeight);
+  const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(24, Math.floor(columns * 0.28))) : 0;
+  const chatWidth = Math.max(30, columns - sidebarWidth);
+
+  const modalWidth = Math.min(84, Math.max(40, columns - 6));
+  const modalHeight = Math.min(24, Math.max(12, rows - 6));
+
   useInput(
     (input, key) => {
       if (key.escape && isStreaming) {
@@ -712,17 +722,6 @@ export function App({
     },
     { isActive: modal === null },
   );
-
-  const activeBranch = useMemo(() => getActiveBranch(chatObj), [chatObj]);
-  const statusHeight = 3;
-  const noticeHeight = notice ? 1 : 0;
-  const composerHeight = attachments.length > 0 || composerValue.startsWith('/') ? 5 : 4;
-  const bodyHeight = Math.max(8, rows - statusHeight - composerHeight - noticeHeight);
-  const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(24, Math.floor(columns * 0.28))) : 0;
-  const chatWidth = Math.max(30, columns - sidebarWidth);
-
-  const modalWidth = Math.min(84, Math.max(40, columns - 6));
-  const modalHeight = Math.min(24, Math.max(12, rows - 6));
 
   return (
     <Box flexDirection="column" width={columns} height={rows}>
@@ -960,10 +959,12 @@ export function App({
             )}
 
             <ChatView
+              chatKey={activeChatId ?? 'draft'}
               chat={chatObj}
               messages={activeBranch}
               isStreaming={isStreaming}
               focused={focus === 'chat'}
+              allowArrowScroll={focus === 'composer' && modal === null}
               width={chatWidth}
               height={bodyHeight}
               onEditUserMessage={(msgId, newContent) => {
