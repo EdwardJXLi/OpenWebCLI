@@ -41,7 +41,13 @@ import { openExternalUrl } from '../cli/oidc.js';
 import { loadConfig, removeProfile, updateActiveProfileFields } from '../config/store.js';
 import type { ResolvedConnection } from '../config/types.js';
 import { ChatView } from './components/ChatView.js';
-import { Composer, getComposerHeight } from './components/Composer.js';
+import {
+  Composer,
+  getComposerHeight,
+  isTypingSlashCommand,
+  resolveSlashTabCompletion,
+  type SlashCompletionState,
+} from './components/Composer.js';
 import { Sidebar, type SidebarFilter } from './components/Sidebar.js';
 import { StatusBar } from './components/StatusBar.js';
 import { AuthProfilesModal } from './components/modals/AuthProfilesModal.js';
@@ -56,10 +62,11 @@ import { ModelModal } from './components/modals/ModelModal.js';
 import { PromptsModal } from './components/modals/PromptsModal.js';
 import { RagModal } from './components/modals/RagModal.js';
 import { copyToClipboard } from './utils/clipboard.js';
-import { mouseEmitter, type MouseEvent } from './utils/mouse.js';
+import { resolveCtrlCAction, type FocusPane } from './utils/keyboard.js';
+import { isSgrMouseInput, mouseEmitter, type MouseEvent } from './utils/mouse.js';
 import { useTerminalSize } from './utils/useTerminalSize.js';
 
-export type FocusPane = 'composer' | 'sidebar' | 'chat';
+export type { FocusPane };
 
 export type ActiveModal =
   | null
@@ -144,8 +151,10 @@ export function App({
   );
 
   const [composerValue, setComposerValue] = useState('');
+  const [slashCompletion, setSlashCompletion] = useState<SlashCompletionState | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [ctrlCPending, setCtrlCPending] = useState(false);
   const [chatScrollRequest, setChatScrollRequest] = useState<{ seq: number; delta: number }>({
     seq: 0,
     delta: 0,
@@ -164,6 +173,25 @@ export function App({
 
   const abortRef = useRef<AbortController | null>(null);
   const draftSeqRef = useRef(0);
+
+  const clearCtrlCPending = useCallback(() => {
+    setCtrlCPending(false);
+  }, []);
+
+  const armCtrlCPending = useCallback(() => {
+    setCtrlCPending(true);
+  }, []);
+
+  useEffect(() => {
+    if (modal !== null || focus !== 'composer' || composerValue.length > 0) {
+      clearCtrlCPending();
+    }
+  }, [modal, focus, composerValue, clearCtrlCPending]);
+
+  const handleComposerChange = useCallback((next: string) => {
+    setSlashCompletion(null);
+    setComposerValue(next);
+  }, []);
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -849,6 +877,8 @@ export function App({
       if (text.startsWith('/')) {
         const [cmdName, ...rest] = text.split(/\s+/);
         const arg = rest.join(' ').trim();
+        setSlashCompletion(null);
+        setSlashCompletion(null);
         setComposerValue('');
 
         switch (cmdName) {
@@ -861,7 +891,7 @@ export function App({
             return;
           case '/help':
             flashNotice(
-              'Shortcuts: Ctrl+K palette | Ctrl+M models | Ctrl+B sidebar | Ctrl+N new | Tab focus | Esc stop',
+              'Shortcuts: Ctrl+K palette | Ctrl+M models | Ctrl+B sidebar | Ctrl+N new | Tab focus/complete | Ctrl+C x2 exit | Esc stop',
             );
             return;
           case '/model':
@@ -1027,8 +1057,9 @@ export function App({
         : undefined,
     [activeFolderId, folders],
   );
+  const displayNotice = ctrlCPending ? 'Press Ctrl+C again to exit' : notice;
   const statusHeight = 3;
-  const noticeHeight = notice ? 1 : 0;
+  const noticeHeight = displayNotice ? 1 : 0;
   const composerHeight = getComposerHeight(composerValue, attachments);
   const bodyHeight = Math.max(8, rows - statusHeight - composerHeight - noticeHeight);
   const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(26, Math.floor(columns * 0.28))) : 0;
@@ -1152,8 +1183,52 @@ export function App({
     attachments.length,
   ]);
 
+  useInput((input, key) => {
+    if (isSgrMouseInput(input) || key.eventType === 'release') {
+      return;
+    }
+    if (key.ctrl && input === 'c') {
+      const action = resolveCtrlCAction({
+        hasModal: modal !== null,
+        focus,
+        composerValue,
+        ctrlCPending,
+      });
+      switch (action) {
+        case 'close_modal':
+          clearCtrlCPending();
+          setModal(null);
+          break;
+        case 'focus_composer':
+          clearCtrlCPending();
+          setFocus('composer');
+          break;
+        case 'clear_composer':
+          clearCtrlCPending();
+          setSlashCompletion(null);
+          setComposerValue('');
+          break;
+        case 'arm_exit':
+          armCtrlCPending();
+          break;
+        case 'exit':
+          clearCtrlCPending();
+          abortRef.current?.abort();
+          exit();
+          break;
+      }
+      return;
+    }
+    if (ctrlCPending) {
+      clearCtrlCPending();
+    }
+  });
+
   useInput(
     (input, key) => {
+      if (isSgrMouseInput(input) || key.eventType === 'release') {
+        return;
+      }
       if (key.escape && isStreaming) {
         stopGeneration();
         return;
@@ -1173,6 +1248,18 @@ export function App({
         return;
       }
       if (key.tab) {
+        if (focus === 'composer' && !isStreaming && isTypingSlashCommand(composerValue)) {
+          const completion = resolveSlashTabCompletion(
+            composerValue,
+            slashCompletion,
+            key.shift,
+          );
+          if (completion) {
+            setSlashCompletion(completion.nextState);
+            setComposerValue(completion.nextValue);
+          }
+          return;
+        }
         setFocus((prev) => {
           if (key.shift) {
             if (prev === 'composer') return 'chat';
@@ -1577,20 +1664,21 @@ export function App({
 
           <Composer
             value={composerValue}
-            onChange={setComposerValue}
+            onChange={handleComposerChange}
             onSubmit={(val) => void handleSendMessage(val)}
             focused={focus === 'composer'}
             isStreaming={isStreaming}
             attachments={attachments}
+            slashCompletion={slashCompletion}
             width={columns}
           />
         </>
       )}
 
-      {notice && (
+      {displayNotice && (
         <Box paddingX={1} width={columns} height={1}>
           <Text color="yellow" wrap="truncate-end">
-            {notice}
+            {displayNotice}
           </Text>
         </Box>
       )}

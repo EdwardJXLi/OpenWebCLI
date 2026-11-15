@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
 import { ApiError, OpenWebUIClient } from '../../api/client.js';
 import type { ServerConfig, SigninResult } from '../../api/types.js';
 import { buildOAuthLoginUrl, extractTokenFromInput, openExternalUrl } from '../../cli/oidc.js';
 import { normalizeServerUrl, upsertProfile } from '../../config/store.js';
 import type { AuthType, ResolvedConnection } from '../../config/types.js';
+import { isSgrMouseInput } from '../utils/mouse.js';
 import { useMouse } from '../utils/useMouse.js';
 import { useTerminalSize } from '../utils/useTerminalSize.js';
 import { TextInput } from './TextInput.js';
@@ -74,6 +75,15 @@ export function LoginScreen({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
   const [info, setInfo] = useState<string | null>(null);
+  const [ctrlCPending, setCtrlCPending] = useState(false);
+
+  const clearCtrlCPending = useCallback(() => {
+    setCtrlCPending(false);
+  }, []);
+
+  const armCtrlCPending = useCallback(() => {
+    setCtrlCPending(true);
+  }, []);
 
   const normalizedUrl = useMemo(
     () => normalizeServerUrl(urlInput || 'http://localhost:3000'),
@@ -322,6 +332,22 @@ export function LoginScreen({
   };
 
   useInput((input, key) => {
+    if (isSgrMouseInput(input) || key.eventType === 'release') {
+      return;
+    }
+    if (key.ctrl && input === 'c') {
+      if (ctrlCPending) {
+        clearCtrlCPending();
+        exit();
+      } else {
+        armCtrlCPending();
+      }
+      return;
+    }
+    if (ctrlCPending) {
+      clearCtrlCPending();
+    }
+
     if (busy) return;
 
     if (key.escape) {
@@ -806,6 +832,11 @@ export function LoginScreen({
             <Text color="red" wrap="wrap">
               Error: {error}
             </Text>
+          </Box>
+        )}
+        {ctrlCPending && (
+          <Box marginTop={1} width={innerWidth}>
+            <Text color="yellow">Press Ctrl+C again to exit</Text>
           </Box>
         )}
 

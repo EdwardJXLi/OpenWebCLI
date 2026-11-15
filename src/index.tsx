@@ -116,6 +116,7 @@ program
           stdin,
           alternateScreen: true,
           incrementalRendering: true,
+          exitOnCtrlC: false,
           kittyKeyboard: {
             mode: 'auto',
             flags: ['disambiguateEscapeCodes', 'reportAlternateKeys'],

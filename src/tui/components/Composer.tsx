@@ -1,7 +1,22 @@
 import React from 'react';
 import { Box, Text } from 'ink';
 import type { ChatAttachment } from '../../api/types.js';
+import {
+  SLASH_COMMANDS,
+  getMatchingSlashCommands,
+  isTypingSlashCommand,
+  resolveSlashTabCompletion,
+  type SlashCompletionState,
+} from '../utils/keyboard.js';
 import { TextInput } from './TextInput.js';
+
+export {
+  SLASH_COMMANDS,
+  getMatchingSlashCommands,
+  isTypingSlashCommand,
+  resolveSlashTabCompletion,
+  type SlashCompletionState,
+};
 
 export interface ComposerProps {
   value: string;
@@ -10,36 +25,8 @@ export interface ComposerProps {
   focused: boolean;
   isStreaming: boolean;
   attachments: ChatAttachment[];
+  slashCompletion?: SlashCompletionState | null;
   width: number;
-}
-
-export const SLASH_COMMANDS = [
-  '/help',
-  '/new',
-  '/model',
-  '/system',
-  '/params',
-  '/attach',
-  '/knowledge',
-  '/prompt',
-  '/memories',
-  '/tools',
-  '/features',
-  '/tags',
-  '/folder',
-  '/auth',
-  '/logout',
-  '/clear-attachments',
-  '/export',
-  '/quit',
-];
-
-export function getMatchingSlashCommands(value: string): string[] {
-  if (!value.startsWith('/')) {
-    return [];
-  }
-  const prefix = value.split(' ')[0] ?? '/';
-  return SLASH_COMMANDS.filter((c) => c.startsWith(prefix)).slice(0, 6);
 }
 
 export function getComposerHeight(value: string, attachments: ChatAttachment[]): number {
@@ -60,9 +47,26 @@ export function Composer({
   focused,
   isStreaming,
   attachments,
+  slashCompletion,
   width,
 }: ComposerProps): React.JSX.Element {
-  const matchingCommands = getMatchingSlashCommands(value);
+  const completionActive = Boolean(
+    slashCompletion &&
+      slashCompletion.matches.length > 0 &&
+      isTypingSlashCommand(value) &&
+      slashCompletion.matches[slashCompletion.index] === value,
+  );
+  const allMatches = completionActive
+    ? slashCompletion!.matches
+    : getMatchingSlashCommands(value, 6);
+  const activeIndex = completionActive ? slashCompletion!.index : -1;
+  const maxVisible = 6;
+  const visibleStart =
+    activeIndex >= 0
+      ? Math.max(0, Math.min(activeIndex - Math.floor(maxVisible / 2), allMatches.length - maxVisible))
+      : 0;
+  const matchingCommands = allMatches.slice(visibleStart, visibleStart + maxVisible);
+  const activeCommand = activeIndex >= 0 ? allMatches[activeIndex] : undefined;
   const height = getComposerHeight(value, attachments);
   const innerWidth = Math.max(16, width - 4);
 
@@ -120,11 +124,18 @@ export function Composer({
             <Text color="yellow" bold>
               Commands:{' '}
             </Text>
-            {matchingCommands.map((cmd) => (
-              <Text key={cmd} color="cyan">
-                {cmd}{' '}
-              </Text>
-            ))}
+            {matchingCommands.map((cmd) =>
+              cmd === activeCommand ? (
+                <Text key={cmd} color="cyan" bold inverse>
+                  {cmd}{' '}
+                </Text>
+              ) : (
+                <Text key={cmd} color="cyan">
+                  {cmd}{' '}
+                </Text>
+              ),
+            )}
+            <Text dimColor>(Tab: complete)</Text>
           </Text>
         </Box>
       )}

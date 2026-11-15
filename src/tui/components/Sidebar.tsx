@@ -131,6 +131,15 @@ export function Sidebar({
     id: string;
   } | null>(null);
 
+  useEffect(() => {
+    if (!focused) {
+      setSearching(false);
+      setRenamingTarget(null);
+      setCreatingFolder(false);
+      setConfirmDelete(null);
+    }
+  }, [focused]);
+
   const rows = useMemo<SidebarRow[]>(() => {
     const newChatRow: SidebarRow = { kind: 'new_chat', id: 'action:new_chat' };
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Text, useInput } from 'ink';
 import { isSgrMouseInput } from '../utils/mouse.js';
 
@@ -22,8 +22,14 @@ export function TextInput({
   maxWidth,
 }: TextInputProps): React.JSX.Element {
   const [cursorOffset, setCursorOffset] = useState(value.length);
+  const lastInternalValueRef = useRef(value);
 
   useEffect(() => {
+    if (value !== lastInternalValueRef.current) {
+      lastInternalValueRef.current = value;
+      setCursorOffset(value.length);
+      return;
+    }
     if (cursorOffset > value.length) {
       setCursorOffset(value.length);
     }
@@ -31,7 +37,7 @@ export function TextInput({
 
   useInput(
     (input, key) => {
-      if (isSgrMouseInput(input)) {
+      if (isSgrMouseInput(input) || key.eventType === 'release') {
         return;
       }
 
@@ -67,6 +73,7 @@ export function TextInput({
       }
 
       if (key.ctrl && input === 'u') {
+        lastInternalValueRef.current = '';
         onChange('');
         setCursorOffset(0);
         return;
@@ -76,7 +83,9 @@ export function TextInput({
         const before = value.slice(0, cursorOffset);
         const after = value.slice(cursorOffset);
         const trimmed = before.replace(/\S+\s*$/, '');
-        onChange(trimmed + after);
+        const next = trimmed + after;
+        lastInternalValueRef.current = next;
+        onChange(next);
         setCursorOffset(trimmed.length);
         return;
       }
@@ -84,6 +93,7 @@ export function TextInput({
       if (key.backspace || key.delete) {
         if (cursorOffset > 0) {
           const next = value.slice(0, cursorOffset - 1) + value.slice(cursorOffset);
+          lastInternalValueRef.current = next;
           onChange(next);
           setCursorOffset((pos) => Math.max(0, pos - 1));
         }
@@ -97,6 +107,7 @@ export function TextInput({
         }
         const next =
           value.slice(0, cursorOffset) + sanitized + value.slice(cursorOffset);
+        lastInternalValueRef.current = next;
         onChange(next);
         setCursorOffset(cursorOffset + sanitized.length);
       }

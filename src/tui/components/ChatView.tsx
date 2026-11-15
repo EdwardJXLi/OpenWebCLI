@@ -63,6 +63,12 @@ export function ChatView({
   const contentWidth = Math.max(20, innerWidth - 4);
 
   useEffect(() => {
+    if (!focused) {
+      setEditingId(null);
+    }
+  }, [focused]);
+
+  useEffect(() => {
     setScrollOffset(0);
     setSelectedMsgIdx(Math.max(0, messages.length - 1));
     setEditingId(null);
