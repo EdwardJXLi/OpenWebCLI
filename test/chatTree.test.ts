@@ -1,0 +1,95 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  appendUserAndAssistant,
+  createEditedUserBranch,
+  createEmptyChat,
+  createRegenerateBranch,
+  getActiveBranch,
+  getMessageReasoning,
+  getMessageText,
+  getMessageToolCalls,
+  getSiblingsInfo,
+  switchBranch,
+  toCompletionMessages,
+  updateMessageNode,
+} from '../src/api/chatTree.js';
+
+describe('chatTree helpers', () => {
+  it('appends turns, updates assistant response, and converts to completion messages', () => {
+    let chat = createEmptyChat({ model: 'qwen3:8b', system: 'Be concise.' });
+
+    const turn1 = appendUserAndAssistant(chat, 'Hi', 'qwen3:8b', {
+      userMessageId: 'u1',
+      assistantMessageId: 'a1',
+    });
+    chat = updateMessageNode(turn1.chat, 'a1', { content: 'Hello!', done: true });
+
+    const turn2 = appendUserAndAssistant(chat, 'Next?', 'qwen3:8b', {
+      userMessageId: 'u2',
+      assistantMessageId: 'a2',
+    });
+    chat = turn2.chat;
+
+    const branch = getActiveBranch(chat);
+    assert.deepEqual(
+      branch.map((m) => m.id),
+      ['u1', 'a1', 'u2', 'a2'],
+    );
+
+    const completionMsgs = toCompletionMessages(branch, chat.system);
+    assert.deepEqual(completionMsgs, [
+      { role: 'system', content: 'Be concise.' },
+      { role: 'user', content: 'Hi' },
+      { role: 'assistant', content: 'Hello!' },
+      { role: 'user', content: 'Next?' },
+    ]);
+  });
+
+  it('supports regenerating and switching sibling branches', () => {
+    let chat = createEmptyChat({ model: 'llama3.2' });
+    const turn1 = appendUserAndAssistant(chat, 'Question', 'llama3.2', {
+      userMessageId: 'u1',
+      assistantMessageId: 'a1',
+    });
+    chat = updateMessageNode(turn1.chat, 'a1', { content: 'Answer 1', done: true });
+
+    const regen = createRegenerateBranch(chat, 'a1', 'llama3.2');
+    chat = updateMessageNode(regen.chat, regen.assistantMessageId, {
+      content: 'Answer 2',
+      done: true,
+    });
+
+    const siblings = getSiblingsInfo(chat, regen.assistantMessageId);
+    assert.equal(siblings.total, 2);
+    assert.equal(siblings.index, 1);
+
+    chat = switchBranch(chat, regen.assistantMessageId, 'prev');
+    assert.equal(chat.history.currentId, 'a1');
+    assert.equal(getActiveBranch(chat).at(-1)?.content, 'Answer 1');
+
+    const edited = createEditedUserBranch(chat, 'u1', 'Edited question', 'llama3.2');
+    assert.equal(getSiblingsInfo(edited.chat, edited.userMessageId).total, 2);
+  });
+
+  it('extracts structured output text, reasoning, and tool calls', () => {
+    const node = {
+      id: 'a1',
+      parentId: 'u1',
+      childrenIds: [],
+      role: 'assistant' as const,
+      content: '',
+      timestamp: 1,
+      output: [
+        { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Checking tool' }] },
+        { type: 'function_call', call_id: 'c1', name: 'search_web', status: 'completed' },
+        { type: 'function_call_output', call_id: 'c1', output: [{ type: 'input_text', text: 'ok' }] },
+        { type: 'message', content: [{ type: 'output_text', text: 'Final answer' }] },
+      ],
+    };
+
+    assert.equal(getMessageText(node), 'Final answer');
+    assert.equal(getMessageReasoning(node), 'Checking tool');
+    assert.deepEqual(getMessageToolCalls(node), [{ name: 'search_web', status: 'completed' }]);
+  });
+});

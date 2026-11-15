@@ -1,0 +1,352 @@
+export interface ServerFeaturesConfig {
+  auth?: boolean;
+  auth_trusted_header?: boolean;
+  enable_login_form?: boolean;
+  enable_signup?: boolean;
+  enable_ldap?: boolean;
+  enable_api_key?: boolean;
+  enable_web_search?: boolean;
+  enable_image_generation?: boolean;
+  enable_code_interpreter?: boolean;
+  enable_memories?: boolean;
+  enable_folders?: boolean;
+  enable_notes?: boolean;
+  enable_channels?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ServerConfig {
+  status?: boolean;
+  name?: string;
+  version?: string;
+  default_models?: string | string[];
+  default_prompt_suggestions?: Array<{
+    title: string[];
+    content: string;
+  }>;
+  features?: ServerFeaturesConfig;
+  oauth?: {
+    providers?: Record<string, string>;
+  };
+  [key: string]: unknown;
+}
+
+export interface SigninResult {
+  id?: string;
+  email?: string;
+  name?: string;
+  role?: string;
+  profile_image_url?: string;
+  token?: string;
+  token_type?: string;
+  expires_at?: number | null;
+  permissions?: Record<string, unknown>;
+  next_step?: 'mfa' | 'pending' | string;
+  challenge_token?: string;
+}
+
+export interface SessionUser {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  profile_image_url?: string;
+  permissions?: Record<string, unknown>;
+  token?: string;
+  expires_at?: number | null;
+}
+
+export interface UserSettings {
+  ui?: {
+    system?: string;
+    models?: string[];
+    params?: ChatParams;
+    notificationEnabled?: boolean;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+export interface OpenWebUIModel {
+  id: string;
+  name: string;
+  owned_by?: string;
+  object?: string;
+  created?: number;
+  info?: {
+    id?: string;
+    name?: string;
+    base_model_id?: string | null;
+    meta?: {
+      description?: string;
+      capabilities?: Record<string, boolean>;
+      tags?: Array<{ name: string }>;
+      [key: string]: unknown;
+    };
+    params?: ChatParams & {
+      system?: string;
+      model_controls?: Record<string, unknown>;
+    };
+  };
+  tags?: Array<{ name: string }>;
+}
+
+export interface ChatParams {
+  temperature?: number;
+  max_tokens?: number;
+  top_p?: number;
+  top_k?: number;
+  seed?: number;
+  stop?: string[];
+  frequency_penalty?: number;
+  presence_penalty?: number;
+  reasoning_effort?: string;
+  stream_response?: boolean;
+  system?: string;
+  [key: string]: unknown;
+}
+
+export interface ChatAttachment {
+  type: 'file' | 'collection';
+  id: string;
+  name?: string;
+  status?: string;
+  size?: number;
+  file?: Record<string, unknown>;
+  collection_name?: string;
+}
+
+export interface ChatSource {
+  source?: {
+    id?: string;
+    name?: string;
+    url?: string;
+  };
+  document?: string[];
+  metadata?: Array<Record<string, unknown>>;
+  distances?: number[];
+}
+
+export interface ChatStatusEvent {
+  action?: string;
+  description?: string;
+  done?: boolean;
+  urls?: string[];
+  query?: string;
+}
+
+export interface TokenUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+}
+
+export interface OutputContentPart {
+  type?: string;
+  text?: unknown;
+  [key: string]: unknown;
+}
+
+export interface OutputItem {
+  type?: string;
+  id?: string;
+  call_id?: string;
+  name?: string;
+  display_label?: string;
+  status?: string;
+  arguments?: unknown;
+  content?: OutputContentPart[];
+  summary?: OutputContentPart[] | string;
+  output?: OutputContentPart[];
+  code?: string;
+  lang?: string;
+  [key: string]: unknown;
+}
+
+export interface ChatMessageNode {
+  id: string;
+  parentId: string | null;
+  childrenIds: string[];
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  output?: OutputItem[];
+  timestamp: number;
+  models?: string[];
+  model?: string;
+  modelName?: string;
+  modelIdx?: number;
+  done?: boolean;
+  error?: { content: string } | boolean;
+  files?: ChatAttachment[];
+  sources?: ChatSource[];
+  statusHistory?: ChatStatusEvent[];
+  usage?: TokenUsage;
+  reasoning_content?: string;
+}
+
+export interface ChatHistory {
+  currentId: string | null;
+  messages: Record<string, ChatMessageNode>;
+}
+
+export interface ChatObject {
+  id?: string;
+  title: string;
+  models?: string[];
+  system?: string;
+  params?: ChatParams;
+  history: ChatHistory;
+  messages?: ChatMessageNode[];
+  files?: ChatAttachment[];
+  tags?: string[];
+  timestamp?: number;
+}
+
+export interface ChatResponse {
+  id: string;
+  user_id: string;
+  title: string;
+  chat: ChatObject;
+  created_at: number;
+  updated_at: number;
+  share_id?: string | null;
+  archived?: boolean;
+  pinned?: boolean;
+  folder_id?: string | null;
+  meta?: Record<string, unknown>;
+}
+
+export interface ChatTitleIdResponse {
+  id: string;
+  title: string;
+  updated_at: number;
+  created_at: number;
+  folder_id?: string | null;
+  pinned?: boolean;
+  archived?: boolean;
+  share_id?: string | null;
+}
+
+export interface TagItem {
+  id?: string;
+  name: string;
+  user_id?: string;
+}
+
+export interface FolderItem {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  user_id?: string;
+  is_expanded?: boolean;
+  unread_count?: number;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface PromptItem {
+  id?: string;
+  command: string;
+  title: string;
+  name?: string;
+  content: string;
+  user_id?: string;
+  timestamp?: number;
+}
+
+export interface FileItem {
+  id: string;
+  filename?: string;
+  user_id?: string;
+  meta?: {
+    name?: string;
+    content_type?: string;
+    size?: number;
+    [key: string]: unknown;
+  };
+  data?: {
+    content?: string;
+    status?: string;
+    [key: string]: unknown;
+  };
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface FileProcessStatus {
+  status: 'pending' | 'processing' | 'completed' | 'failed' | string;
+  error?: string;
+}
+
+export interface KnowledgeItem {
+  id: string;
+  name: string;
+  description?: string;
+  user_id?: string;
+  files?: FileItem[];
+  data?: {
+    file_ids?: string[];
+  };
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface MemoryItem {
+  id: string;
+  content: string;
+  user_id?: string;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface ToolItem {
+  id: string;
+  name: string;
+  meta?: {
+    description?: string;
+  };
+  specs?: Array<{
+    name: string;
+    description?: string;
+  }>;
+  has_user_valves?: boolean;
+}
+
+export interface ChatFeatures {
+  web_search?: boolean;
+  image_generation?: boolean;
+  code_interpreter?: boolean;
+  memory?: boolean;
+}
+
+export interface ChatCompletionRequest {
+  model: string;
+  messages: Array<{ role: string; content: string }>;
+  stream?: boolean;
+  chat_id?: string;
+  id?: string;
+  session_id?: string;
+  user_message?: ChatMessageNode;
+  params?: ChatParams;
+  features?: ChatFeatures;
+  files?: ChatAttachment[];
+  tool_ids?: string[];
+  terminal_id?: string;
+  background_tasks?: {
+    title_generation?: boolean;
+    tags_generation?: boolean;
+    follow_up_generation?: boolean;
+  };
+}
+
+export type StreamEvent =
+  | { type: 'delta'; content: string }
+  | { type: 'reasoning'; content: string }
+  | { type: 'sources'; sources: ChatSource[] }
+  | { type: 'status'; status: ChatStatusEvent }
+  | { type: 'usage'; usage: TokenUsage }
+  | { type: 'selected_model'; modelId: string }
+  | { type: 'error'; message: string }
+  | { type: 'done' };

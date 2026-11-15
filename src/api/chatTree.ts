@@ -1,0 +1,531 @@
+import crypto from 'node:crypto';
+import type {
+  ChatAttachment,
+  ChatMessageNode,
+  ChatObject,
+  ChatParams,
+} from './types.js';
+
+export function createId(): string {
+  return crypto.randomUUID();
+}
+
+export function unixSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+export function createEmptyChat(options: {
+  id?: string;
+  title?: string;
+  model?: string;
+  system?: string;
+  params?: ChatParams;
+  files?: ChatAttachment[];
+} = {}): ChatObject {
+  return {
+    ...(options.id ? { id: options.id } : {}),
+    title: options.title ?? 'New Chat',
+    models: options.model ? [options.model] : [],
+    ...(options.system ? { system: options.system } : {}),
+    params: options.params ?? {},
+    files: options.files ?? [],
+    tags: [],
+    messages: [],
+    history: {
+      currentId: null,
+      messages: {},
+    },
+    timestamp: Date.now(),
+  };
+}
+
+export function normalizeChatObject(raw: Partial<ChatObject> | undefined): ChatObject {
+  const base: ChatObject = {
+    ...(raw?.id ? { id: raw.id } : {}),
+    title: raw?.title ?? 'New Chat',
+    models: Array.isArray(raw?.models) ? [...raw.models] : [],
+    ...(raw?.system !== undefined ? { system: raw.system } : {}),
+    params: raw?.params ? { ...raw.params } : {},
+    files: Array.isArray(raw?.files) ? [...raw.files] : [],
+    tags: Array.isArray(raw?.tags) ? [...raw.tags] : [],
+    timestamp: raw?.timestamp ?? Date.now(),
+    messages: Array.isArray(raw?.messages) ? [...raw.messages] : [],
+    history: {
+      currentId: raw?.history?.currentId ?? null,
+      messages: raw?.history?.messages ? { ...raw.history.messages } : {},
+    },
+  };
+
+  if (
+    Object.keys(base.history.messages).length === 0 &&
+    Array.isArray(base.messages) &&
+    base.messages.length > 0
+  ) {
+    let parentId: string | null = null;
+    for (const msg of base.messages) {
+      const id = msg.id || createId();
+      const node: ChatMessageNode = {
+        ...msg,
+        id,
+        parentId,
+        childrenIds: [],
+        timestamp: msg.timestamp ?? unixSeconds(),
+      };
+      const existingParent = parentId ? base.history.messages[parentId] : undefined;
+      if (parentId && existingParent) {
+        base.history.messages[parentId] = {
+          ...existingParent,
+          childrenIds: [...existingParent.childrenIds, id],
+        };
+      }
+      base.history.messages[id] = node;
+      parentId = id;
+    }
+    base.history.currentId = parentId;
+  }
+
+  base.messages = getActiveBranch(base);
+  return base;
+}
+
+export function getActiveBranch(chat: ChatObject): ChatMessageNode[] {
+  const map = chat.history?.messages;
+  if (!map || Object.keys(map).length === 0) {
+    return Array.isArray(chat.messages) ? [...chat.messages] : [];
+  }
+
+  let cursorId = chat.history.currentId;
+  if (!cursorId || !map[cursorId]) {
+    const leaves = Object.values(map).filter((m) => m.childrenIds.length === 0);
+    cursorId = leaves[leaves.length - 1]?.id ?? null;
+  }
+
+  const branch: ChatMessageNode[] = [];
+  const visited = new Set<string>();
+
+  while (cursorId && !visited.has(cursorId)) {
+    const node = map[cursorId];
+    if (!node) {
+      break;
+    }
+    visited.add(cursorId);
+    branch.push(node);
+    cursorId = node.parentId ?? null;
+  }
+
+  branch.reverse();
+  return branch;
+}
+
+export function getSiblingsInfo(
+  chat: ChatObject,
+  messageId: string,
+): { siblings: string[]; index: number; total: number } {
+  const map = chat.history.messages;
+  const target = map[messageId];
+  if (!target) {
+    return { siblings: [], index: 0, total: 0 };
+  }
+
+  let siblings: string[];
+  if (target.parentId && map[target.parentId]) {
+    siblings = map[target.parentId]!.childrenIds;
+  } else {
+    siblings = Object.values(map)
+      .filter((node) => node.parentId === null)
+      .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
+      .map((node) => node.id);
+  }
+
+  const idx = siblings.indexOf(messageId);
+  return {
+    siblings,
+    index: idx === -1 ? 0 : idx,
+    total: siblings.length,
+  };
+}
+
+function findLeafFromNode(
+  messages: Record<string, ChatMessageNode>,
+  startId: string,
+): string {
+  let curr = startId;
+  const visited = new Set<string>();
+  while (messages[curr] && !visited.has(curr)) {
+    visited.add(curr);
+    const children = messages[curr]!.childrenIds;
+    if (!children || children.length === 0) {
+      break;
+    }
+    curr = children[children.length - 1]!;
+  }
+  return curr;
+}
+
+export function switchBranch(
+  chat: ChatObject,
+  messageId: string,
+  direction: 'prev' | 'next' | number,
+): ChatObject {
+  const { siblings, index, total } = getSiblingsInfo(chat, messageId);
+  if (total <= 1) {
+    return chat;
+  }
+
+  let nextIdx: number;
+  if (direction === 'prev') {
+    nextIdx = Math.max(0, index - 1);
+  } else if (direction === 'next') {
+    nextIdx = Math.min(total - 1, index + 1);
+  } else {
+    nextIdx = Math.max(0, Math.min(total - 1, direction));
+  }
+
+  const chosenId = siblings[nextIdx];
+  if (!chosenId || chosenId === messageId) {
+    return chat;
+  }
+
+  const newCurrentId = findLeafFromNode(chat.history.messages, chosenId);
+  const updated: ChatObject = {
+    ...chat,
+    history: {
+      ...chat.history,
+      currentId: newCurrentId,
+    },
+  };
+  updated.messages = getActiveBranch(updated);
+  return updated;
+}
+
+export function appendUserAndAssistant(
+  chat: ChatObject,
+  userContent: string,
+  modelId: string,
+  options: {
+    modelName?: string;
+    files?: ChatAttachment[];
+    userMessageId?: string;
+    assistantMessageId?: string;
+  } = {},
+): {
+  chat: ChatObject;
+  userMessageId: string;
+  assistantMessageId: string;
+} {
+  const normalized = normalizeChatObject(chat);
+  const messages = { ...normalized.history.messages };
+  const parentId = normalized.history.currentId;
+  const now = unixSeconds();
+
+  const userMessageId = options.userMessageId ?? createId();
+  const assistantMessageId = options.assistantMessageId ?? createId();
+
+  if (parentId && messages[parentId]) {
+    const parent = messages[parentId]!;
+    messages[parentId] = {
+      ...parent,
+      childrenIds: [...parent.childrenIds, userMessageId],
+    };
+  }
+
+  const userNode: ChatMessageNode = {
+    id: userMessageId,
+    parentId,
+    childrenIds: [assistantMessageId],
+    role: 'user',
+    content: userContent,
+    timestamp: now,
+    models: [modelId],
+    ...(options.files && options.files.length > 0 ? { files: options.files } : {}),
+  };
+
+  const assistantNode: ChatMessageNode = {
+    id: assistantMessageId,
+    parentId: userMessageId,
+    childrenIds: [],
+    role: 'assistant',
+    content: '',
+    timestamp: now + 1,
+    model: modelId,
+    modelName: options.modelName ?? modelId,
+    modelIdx: 0,
+    done: false,
+  };
+
+  messages[userMessageId] = userNode;
+  messages[assistantMessageId] = assistantNode;
+
+  const nextChat: ChatObject = {
+    ...normalized,
+    models: normalized.models && normalized.models.length > 0 ? normalized.models : [modelId],
+    history: {
+      currentId: assistantMessageId,
+      messages,
+    },
+  };
+  nextChat.messages = getActiveBranch(nextChat);
+
+  return {
+    chat: nextChat,
+    userMessageId,
+    assistantMessageId,
+  };
+}
+
+export function updateMessageNode(
+  chat: ChatObject,
+  messageId: string,
+  patch: Partial<ChatMessageNode>,
+): ChatObject {
+  const existing = chat.history.messages[messageId];
+  if (!existing) {
+    return chat;
+  }
+
+  const nextMessages = {
+    ...chat.history.messages,
+    [messageId]: {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      parentId: existing.parentId,
+      childrenIds: patch.childrenIds ?? existing.childrenIds,
+    },
+  };
+
+  const nextChat: ChatObject = {
+    ...chat,
+    history: {
+      ...chat.history,
+      messages: nextMessages,
+    },
+  };
+  nextChat.messages = getActiveBranch(nextChat);
+  return nextChat;
+}
+
+export function createEditedUserBranch(
+  chat: ChatObject,
+  targetUserMessageId: string,
+  newContent: string,
+  modelId: string,
+  options: { modelName?: string } = {},
+): {
+  chat: ChatObject;
+  userMessageId: string;
+  assistantMessageId: string;
+} {
+  const normalized = normalizeChatObject(chat);
+  const target = normalized.history.messages[targetUserMessageId];
+  if (!target || target.role !== 'user') {
+    throw new Error(`User message "${targetUserMessageId}" not found.`);
+  }
+
+  const messages = { ...normalized.history.messages };
+  const parentId = target.parentId;
+  const now = unixSeconds();
+  const userMessageId = createId();
+  const assistantMessageId = createId();
+
+  if (parentId && messages[parentId]) {
+    const parent = messages[parentId]!;
+    messages[parentId] = {
+      ...parent,
+      childrenIds: [...parent.childrenIds, userMessageId],
+    };
+  }
+
+  messages[userMessageId] = {
+    id: userMessageId,
+    parentId,
+    childrenIds: [assistantMessageId],
+    role: 'user',
+    content: newContent,
+    timestamp: now,
+    models: [modelId],
+    ...(target.files && target.files.length > 0 ? { files: target.files } : {}),
+  };
+
+  messages[assistantMessageId] = {
+    id: assistantMessageId,
+    parentId: userMessageId,
+    childrenIds: [],
+    role: 'assistant',
+    content: '',
+    timestamp: now + 1,
+    model: modelId,
+    modelName: options.modelName ?? modelId,
+    modelIdx: 0,
+    done: false,
+  };
+
+  const nextChat: ChatObject = {
+    ...normalized,
+    history: {
+      currentId: assistantMessageId,
+      messages,
+    },
+  };
+  nextChat.messages = getActiveBranch(nextChat);
+
+  return {
+    chat: nextChat,
+    userMessageId,
+    assistantMessageId,
+  };
+}
+
+export function createRegenerateBranch(
+  chat: ChatObject,
+  assistantMessageId: string,
+  modelId: string,
+  options: { modelName?: string } = {},
+): {
+  chat: ChatObject;
+  assistantMessageId: string;
+} {
+  const normalized = normalizeChatObject(chat);
+  const target = normalized.history.messages[assistantMessageId];
+  if (!target || target.role !== 'assistant' || !target.parentId) {
+    throw new Error(`Assistant message "${assistantMessageId}" cannot be regenerated.`);
+  }
+
+  const parentUser = normalized.history.messages[target.parentId];
+  if (!parentUser) {
+    throw new Error('Parent user message not found.');
+  }
+
+  const newAssistantId = createId();
+  const now = unixSeconds();
+  const messages = {
+    ...normalized.history.messages,
+    [parentUser.id]: {
+      ...parentUser,
+      childrenIds: [...parentUser.childrenIds, newAssistantId],
+    },
+    [newAssistantId]: {
+      id: newAssistantId,
+      parentId: parentUser.id,
+      childrenIds: [],
+      role: 'assistant' as const,
+      content: '',
+      timestamp: now,
+      model: modelId,
+      modelName: options.modelName ?? modelId,
+      modelIdx: 0,
+      done: false,
+    },
+  };
+
+  const nextChat: ChatObject = {
+    ...normalized,
+    history: {
+      currentId: newAssistantId,
+      messages,
+    },
+  };
+  nextChat.messages = getActiveBranch(nextChat);
+
+  return {
+    chat: nextChat,
+    assistantMessageId: newAssistantId,
+  };
+}
+
+function partsToText(parts: Array<{ type?: string; text?: unknown }> | string | undefined): string {
+  if (!parts) return '';
+  if (typeof parts === 'string') return parts;
+  return parts
+    .map((p) => {
+      if (!p || p.text === undefined || p.text === null) return '';
+      return typeof p.text === 'string' ? p.text : String(p.text);
+    })
+    .join('');
+}
+
+export function getOutputText(output?: ChatMessageNode['output']): string {
+  if (!Array.isArray(output) || output.length === 0) return '';
+  return output
+    .filter((item) => item && item.type === 'message')
+    .map((item) => partsToText(item.content))
+    .filter((text) => text.trim().length > 0)
+    .join('\n');
+}
+
+export function getMessageText(node: Pick<ChatMessageNode, 'content' | 'output'>): string {
+  return getOutputText(node.output) || node.content || '';
+}
+
+export function getMessageReasoning(
+  node: Pick<ChatMessageNode, 'reasoning_content' | 'output'>,
+): string {
+  if (node.reasoning_content) return node.reasoning_content;
+  if (!Array.isArray(node.output)) return '';
+  return node.output
+    .filter((item) => item && item.type === 'reasoning')
+    .map((item) => partsToText(item.summary) || partsToText(item.content))
+    .filter((t) => t.trim().length > 0)
+    .join('\n');
+}
+
+export interface ToolCallDisplay {
+  name: string;
+  status?: string;
+}
+
+export function getMessageToolCalls(
+  node: Pick<ChatMessageNode, 'output'>,
+): ToolCallDisplay[] {
+  if (!Array.isArray(node.output)) return [];
+  const outputsByCallId = new Map<string, string>();
+  for (const item of node.output) {
+    if (item?.type === 'function_call_output' && item.call_id) {
+      outputsByCallId.set(item.call_id, partsToText(item.output));
+    }
+  }
+  const calls: ToolCallDisplay[] = [];
+  for (const item of node.output) {
+    if (!item) continue;
+    if (item.type === 'function_call') {
+      const done = item.call_id ? outputsByCallId.has(item.call_id) : item.status === 'completed';
+      calls.push({
+        name: item.display_label ?? item.name ?? 'tool',
+        status: done ? 'completed' : item.status ?? 'running',
+      });
+    } else if (item.type === 'code_interpreter_call') {
+      calls.push({
+        name: 'code_interpreter',
+        status: item.status ?? 'completed',
+      });
+    }
+  }
+  return calls;
+}
+
+export function toCompletionMessages(
+  branch: ChatMessageNode[],
+  systemPrompt?: string,
+): Array<{ role: string; content: string }> {
+  const out: Array<{ role: string; content: string }> = [];
+  const trimmedSystem = systemPrompt?.trim();
+  if (trimmedSystem) {
+    out.push({ role: 'system', content: trimmedSystem });
+  }
+
+  for (const node of branch) {
+    const text = getMessageText(node);
+    if (node.role === 'assistant' && node.done === false && !text) {
+      continue;
+    }
+    if (node.role === 'system' && trimmedSystem) {
+      continue;
+    }
+    out.push({
+      role: node.role,
+      content: text,
+    });
+  }
+
+  return out;
+}
