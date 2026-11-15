@@ -37,7 +37,7 @@ import type {
 import { loadConfig, removeProfile, updateActiveProfileFields } from '../config/store.js';
 import type { ResolvedConnection } from '../config/types.js';
 import { ChatView } from './components/ChatView.js';
-import { Composer } from './components/Composer.js';
+import { Composer, getComposerHeight } from './components/Composer.js';
 import { Sidebar, type SidebarFilter } from './components/Sidebar.js';
 import { StatusBar } from './components/StatusBar.js';
 import { AuthProfilesModal } from './components/modals/AuthProfilesModal.js';
@@ -52,6 +52,7 @@ import { ModelModal } from './components/modals/ModelModal.js';
 import { PromptsModal } from './components/modals/PromptsModal.js';
 import { RagModal } from './components/modals/RagModal.js';
 import { copyToClipboard } from './utils/clipboard.js';
+import { mouseEmitter, type MouseEvent } from './utils/mouse.js';
 import { useTerminalSize } from './utils/useTerminalSize.js';
 
 export type FocusPane = 'composer' | 'sidebar' | 'chat';
@@ -140,6 +141,22 @@ export function App({
   const [composerValue, setComposerValue] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [chatScrollRequest, setChatScrollRequest] = useState<{ seq: number; delta: number }>({
+    seq: 0,
+    delta: 0,
+  });
+  const [chatClickRequest, setChatClickRequest] = useState<{
+    seq: number;
+    localY: number;
+    localX: number;
+  }>({ seq: 0, localY: 0, localX: 0 });
+  const [sidebarMouseRequest, setSidebarMouseRequest] = useState<{
+    seq: number;
+    action: 'wheel_up' | 'wheel_down' | 'click';
+    localY: number;
+    localX: number;
+  }>({ seq: 0, action: 'wheel_up', localY: 0, localX: 0 });
+
   const abortRef = useRef<AbortController | null>(null);
 
   const flashNotice = useCallback((msg: string) => {
@@ -752,13 +769,128 @@ export function App({
   const activeBranch = useMemo(() => getActiveBranch(chatObj), [chatObj]);
   const statusHeight = 3;
   const noticeHeight = notice ? 1 : 0;
-  const composerHeight = attachments.length > 0 || composerValue.startsWith('/') ? 5 : 4;
+  const composerHeight = getComposerHeight(composerValue, attachments);
   const bodyHeight = Math.max(8, rows - statusHeight - composerHeight - noticeHeight);
   const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(24, Math.floor(columns * 0.28))) : 0;
   const chatWidth = Math.max(30, columns - sidebarWidth);
 
+  const modalContainerHeight = Math.max(8, rows - statusHeight - noticeHeight);
   const modalWidth = Math.min(84, Math.max(40, columns - 6));
-  const modalHeight = Math.min(24, Math.max(12, rows - 6));
+  const modalHeight = Math.min(24, Math.max(12, modalContainerHeight - 2));
+  // Yoga rounds centered half-cell offsets up, so odd leftover space sits above and left.
+  const modalGapX = Math.max(0, columns - modalWidth);
+  const modalGapY = Math.max(0, modalContainerHeight - modalHeight);
+  const modalOriginX = Math.ceil(modalGapX / 2) + 1;
+  const modalOriginY = statusHeight + Math.ceil(modalGapY / 2) + 1;
+
+  useEffect(() => {
+    const onMouse = (mouseEvt: MouseEvent) => {
+      if (modal !== null) {
+        return;
+      }
+
+      const bodyStartY = statusHeight + 1;
+      const bodyEndY = statusHeight + bodyHeight;
+
+      if (mouseEvt.action === 'wheel_up' || mouseEvt.action === 'wheel_down') {
+        if (
+          sidebarVisible &&
+          mouseEvt.x <= sidebarWidth &&
+          mouseEvt.y >= bodyStartY &&
+          mouseEvt.y <= bodyEndY
+        ) {
+          setSidebarMouseRequest((prev) => ({
+            seq: prev.seq + 1,
+            action: mouseEvt.action === 'wheel_up' ? 'wheel_up' : 'wheel_down',
+            localY: mouseEvt.y - bodyStartY,
+            localX: mouseEvt.x - 1,
+          }));
+        } else if (mouseEvt.y >= bodyStartY && mouseEvt.y <= bodyEndY) {
+          setChatScrollRequest((prev) => ({
+            seq: prev.seq + 1,
+            delta: mouseEvt.action === 'wheel_up' ? 3 : -3,
+          }));
+        }
+        return;
+      }
+
+      if (mouseEvt.action === 'press' && mouseEvt.button === 0) {
+        if (mouseEvt.y >= 1 && mouseEvt.y <= statusHeight) {
+          const innerWidth = Math.max(20, columns - 4);
+          const rightBudget = Math.min(Math.floor(innerWidth * 0.42), 46);
+          const rightStartX = columns - 2 - rightBudget + 1;
+          const modelLabel = selectedModelId ?? '(no model)';
+          const modelStart = 13;
+          const modelEnd = modelStart + modelLabel.length;
+
+          if (mouseEvt.x >= modelStart && mouseEvt.x <= modelEnd) {
+            setModal({ kind: 'model', tab: 'models' });
+          } else if (mouseEvt.x >= rightStartX) {
+            const hasBadges =
+              Boolean(
+                features.web_search ||
+                  features.code_interpreter ||
+                  features.image_generation ||
+                  features.memory,
+              ) ||
+              selectedToolIds.length > 0 ||
+              attachments.length > 0;
+            const badgeSplitX = rightStartX + Math.floor(rightBudget * 0.45);
+            if (hasBadges && mouseEvt.x < badgeSplitX) {
+              setModal(
+                attachments.length > 0
+                  ? { kind: 'rag', tab: 'knowledge' }
+                  : { kind: 'features' },
+              );
+            } else {
+              setModal({ kind: 'auth' });
+            }
+          } else {
+            setModal({ kind: 'palette' });
+          }
+          return;
+        }
+
+        if (mouseEvt.y >= bodyStartY && mouseEvt.y <= bodyEndY) {
+          if (sidebarVisible && mouseEvt.x <= sidebarWidth) {
+            setFocus('sidebar');
+            setSidebarMouseRequest((prev) => ({
+              seq: prev.seq + 1,
+              action: 'click',
+              localY: mouseEvt.y - bodyStartY,
+              localX: mouseEvt.x - 1,
+            }));
+          } else {
+            setFocus('chat');
+            setChatClickRequest((prev) => ({
+              seq: prev.seq + 1,
+              localY: mouseEvt.y - bodyStartY,
+              localX: mouseEvt.x - sidebarWidth - 1,
+            }));
+          }
+        } else if (mouseEvt.y > bodyEndY && mouseEvt.y <= bodyEndY + composerHeight) {
+          setFocus('composer');
+        }
+      }
+    };
+
+    mouseEmitter.on('mouse', onMouse);
+    return () => {
+      mouseEmitter.removeListener('mouse', onMouse);
+    };
+  }, [
+    modal,
+    sidebarVisible,
+    sidebarWidth,
+    statusHeight,
+    bodyHeight,
+    composerHeight,
+    columns,
+    selectedModelId,
+    features,
+    selectedToolIds.length,
+    attachments.length,
+  ]);
 
   useInput(
     (input, key) => {
@@ -826,13 +958,15 @@ export function App({
           justifyContent="center"
           alignItems="center"
           width={columns}
-          height={bodyHeight + composerHeight}
+          height={modalContainerHeight}
         >
           {modal.kind === 'palette' && (
             <CommandPaletteModal
               commands={PALETTE_COMMANDS}
               width={modalWidth}
               height={modalHeight}
+              originX={modalOriginX}
+              originY={modalOriginY}
               onSelect={handlePaletteAction}
               onClose={() => setModal(null)}
             />
@@ -846,6 +980,8 @@ export function App({
               initialTab={modal.tab}
               width={modalWidth}
               height={modalHeight}
+              originX={modalOriginX}
+              originY={modalOriginY}
               onSelectModel={(modelId) => {
                 setSelectedModelId(modelId);
                 applyDefaultsForModel(modelId, models, serverConfig, userSettings);
@@ -868,6 +1004,8 @@ export function App({
               initialTab={modal.tab}
               width={modalWidth}
               height={modalHeight}
+              originX={modalOriginX}
+              originY={modalOriginY}
               onToggleAttachment={(att) => {
                 setAttachments((prev) => {
                   const exists = prev.some(
@@ -886,6 +1024,8 @@ export function App({
               client={client}
               width={modalWidth}
               height={modalHeight}
+              originX={modalOriginX}
+              originY={modalOriginY}
               onApplyPrompt={(content) => {
                 setComposerValue((prev) => (prev ? `${prev}\n${content}` : content));
                 setFocus('composer');
@@ -898,6 +1038,8 @@ export function App({
               client={client}
               width={modalWidth}
               height={modalHeight}
+              originX={modalOriginX}
+              originY={modalOriginY}
               onClose={() => setModal(null)}
             />
           )}
@@ -915,6 +1057,8 @@ export function App({
               }
               width={modalWidth}
               height={modalHeight}
+              originX={modalOriginX}
+              originY={modalOriginY}
               onToggleFeature={(k) =>
                 setFeatures((prev) => ({ ...prev, [k]: !prev[k] }))
               }
@@ -943,6 +1087,8 @@ export function App({
               initialTab={modal.tab}
               width={modalWidth}
               height={modalHeight}
+              originX={modalOriginX}
+              originY={modalOriginY}
               onUpdated={() => void refreshSidebar()}
               onClose={() => setModal(null)}
             />
@@ -954,6 +1100,8 @@ export function App({
               user={user}
               width={modalWidth}
               height={modalHeight}
+              originX={modalOriginX}
+              originY={modalOriginY}
               onOpenLogin={() => onSwitchAccount?.()}
               onLogout={() => void handleLogout()}
               onClose={() => setModal(null)}
@@ -974,6 +1122,7 @@ export function App({
                 filter={sidebarFilter}
                 searchQuery={sidebarSearch}
                 focused={focus === 'sidebar'}
+                externalMouse={sidebarMouseRequest}
                 width={sidebarWidth}
                 height={bodyHeight}
                 onChangeFilter={setSidebarFilter}
@@ -988,8 +1137,15 @@ export function App({
                   );
                   void client
                     .setFolderExpanded(folder.id, nextExpanded)
-                    .then(() => refreshSidebar())
                     .catch(() => {});
+                  if (nextExpanded && !(folderChats[folder.id]?.length)) {
+                    void client
+                      .listAllFolderChats(folder.id)
+                      .then((items) =>
+                        setFolderChats((prev) => ({ ...prev, [folder.id]: items })),
+                      )
+                      .catch(() => {});
+                  }
                 }}
                 onCreateFolder={(name) => {
                   void client
@@ -1061,6 +1217,8 @@ export function App({
               isStreaming={isStreaming}
               focused={focus === 'chat'}
               allowArrowScroll={focus === 'composer' && modal === null}
+              externalScroll={chatScrollRequest}
+              externalClick={chatClickRequest}
               width={chatWidth}
               height={bodyHeight}
               onEditUserMessage={(msgId, newContent) => {
@@ -1115,8 +1273,10 @@ export function App({
       )}
 
       {notice && (
-        <Box paddingX={1}>
-          <Text color="yellow">{notice}</Text>
+        <Box paddingX={1} width={columns} height={1}>
+          <Text color="yellow" wrap="truncate-end">
+            {notice}
+          </Text>
         </Box>
       )}
     </Box>

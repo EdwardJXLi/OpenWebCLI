@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { OpenWebUIClient } from '../../../api/client.js';
 import type { MemoryItem } from '../../../api/types.js';
+import { useMouse } from '../../utils/useMouse.js';
 import { TextInput } from '../TextInput.js';
 import { ModalFrame } from './ModalFrame.js';
 
@@ -9,6 +10,8 @@ export interface MemoriesModalProps {
   client: OpenWebUIClient;
   width: number;
   height: number;
+  originX?: number;
+  originY?: number;
   onClose: () => void;
 }
 
@@ -16,6 +19,8 @@ export function MemoriesModal({
   client,
   width,
   height,
+  originX = 1,
+  originY = 1,
   onClose,
 }: MemoriesModalProps): React.JSX.Element {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
@@ -37,6 +42,8 @@ export function MemoriesModal({
   }, []);
 
   const safeIdx = Math.min(idx, Math.max(0, memories.length - 1));
+  const maxRows = Math.max(4, height - 8);
+  const start = Math.max(0, Math.min(safeIdx - Math.floor(maxRows / 2), memories.length - maxRows));
 
   useInput((input, key) => {
     if (key.escape) {
@@ -74,6 +81,29 @@ export function MemoriesModal({
     }
   });
 
+  useMouse((evt) => {
+    const inside =
+      evt.x >= originX &&
+      evt.x < originX + width &&
+      evt.y >= originY &&
+      evt.y < originY + height;
+    if (!inside) {
+      if (evt.action === 'press' && evt.button === 0) onClose();
+      return;
+    }
+    if (mode !== 'list') return;
+    if (evt.action === 'wheel_up') {
+      setIdx((i) => Math.max(0, i - 1));
+    } else if (evt.action === 'wheel_down') {
+      setIdx((i) => Math.min(Math.max(0, memories.length - 1), i + 1));
+    } else if (evt.action === 'press' && evt.button === 0) {
+      const contentY = evt.y - originY - 4;
+      if (contentY >= 0 && contentY < maxRows && start + contentY < memories.length) {
+        setIdx(start + contentY);
+      }
+    }
+  });
+
   const handleSubmit = async (val: string) => {
     const trimmed = val.trim();
     if (!trimmed) {
@@ -93,9 +123,6 @@ export function MemoriesModal({
       setStatus(err instanceof Error ? err.message : 'Save failed');
     }
   };
-
-  const maxRows = Math.max(4, height - 8);
-  const start = Math.max(0, Math.min(safeIdx - Math.floor(maxRows / 2), memories.length - maxRows));
 
   return (
     <ModalFrame

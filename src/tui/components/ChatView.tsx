@@ -8,7 +8,14 @@ import {
 } from '../../api/chatTree.js';
 import type { ChatMessageNode, ChatObject } from '../../api/types.js';
 import { renderMarkdown } from '../utils/markdown.js';
+import { isSgrMouseInput } from '../utils/mouse.js';
 import { TextInput } from './TextInput.js';
+
+export interface RenderedLine {
+  key: string;
+  msgIdx?: number;
+  node: React.ReactNode;
+}
 
 export interface ChatViewProps {
   chatKey: string;
@@ -17,17 +24,14 @@ export interface ChatViewProps {
   isStreaming: boolean;
   focused: boolean;
   allowArrowScroll?: boolean;
+  externalScroll?: { seq: number; delta: number };
+  externalClick?: { seq: number; localY: number; localX: number };
   width: number;
   height: number;
   onEditUserMessage: (messageId: string, newContent: string) => void;
   onRegenerateMessage: (assistantMessageId: string) => void;
   onSwitchBranch: (messageId: string, direction: 'prev' | 'next') => void;
   onCopyMessage: (content: string) => void;
-}
-
-interface RenderedLine {
-  key: string;
-  node: React.ReactNode;
 }
 
 export function ChatView({
@@ -37,6 +41,8 @@ export function ChatView({
   isStreaming,
   focused,
   allowArrowScroll = false,
+  externalScroll,
+  externalClick,
   width,
   height,
   onEditUserMessage,
@@ -148,6 +154,7 @@ export function ChatView({
 
       lines.push({
         key: `${msg.id}:hdr`,
+        msgIdx: idx,
         node: (
           <Text wrap="truncate-end">
             <Text color={isSelected ? 'yellow' : roleColor} bold>
@@ -171,6 +178,7 @@ export function ChatView({
         const names = msg.files.map((f) => f.name ?? f.id).join(', ');
         lines.push({
           key: `${msg.id}:files`,
+          msgIdx: idx,
           node: (
             <Text color="magenta" wrap="truncate-end">
               {'  '}📎 Attached: {names}
@@ -184,6 +192,7 @@ export function ChatView({
         if (lastStatus?.description) {
           lines.push({
             key: `${msg.id}:status`,
+            msgIdx: idx,
             node: (
               <Text color="blue" italic wrap="truncate-end">
                 {'  '}↻ {lastStatus.description}
@@ -198,6 +207,7 @@ export function ChatView({
         toolCalls.forEach((tc, tcIdx) => {
           lines.push({
             key: `${msg.id}:tool-${tcIdx}`,
+            msgIdx: idx,
             node: (
               <Text color="magenta" wrap="truncate-end">
                 {'  '}⚙ Tool: <Text bold>{tc.name}</Text>
@@ -213,6 +223,7 @@ export function ChatView({
         if (showReasoning) {
           lines.push({
             key: `${msg.id}:think-open`,
+            msgIdx: idx,
             node: (
               <Text color="yellow" dimColor wrap="truncate-end">
                 {'  ┌─ thinking'}
@@ -222,6 +233,7 @@ export function ChatView({
           reasoningText.split('\n').forEach((rLine, rIdx) => {
             lines.push({
               key: `${msg.id}:think-${rIdx}`,
+              msgIdx: idx,
               node: (
                 <Text dimColor italic wrap="truncate-end">
                   <Text color="yellow">{'  │ '}</Text>
@@ -232,6 +244,7 @@ export function ChatView({
           });
           lines.push({
             key: `${msg.id}:think-close`,
+            msgIdx: idx,
             node: (
               <Text color="yellow" dimColor wrap="truncate-end">
                 {'  └────────────'}
@@ -241,6 +254,7 @@ export function ChatView({
         } else {
           lines.push({
             key: `${msg.id}:think-hidden`,
+            msgIdx: idx,
             node: (
               <Text color="yellow" dimColor italic wrap="truncate-end">
                 {'  '}◇ Thinking ({reasoningText.length} chars — press t in ChatView to expand)
@@ -261,6 +275,7 @@ export function ChatView({
       if (errorText) {
         lines.push({
           key: `${msg.id}:err`,
+          msgIdx: idx,
           node: (
             <Text color="red" bold wrap="truncate-end">
               {'  '}✖ Error: {errorText}
@@ -272,6 +287,7 @@ export function ChatView({
         formatted.split('\n').forEach((l, lineIdx) => {
           lines.push({
             key: `${msg.id}:body-${lineIdx}`,
+            msgIdx: idx,
             node: (
               <Text wrap="truncate-end">
                 <Text color={roleColor} dimColor>
@@ -285,6 +301,7 @@ export function ChatView({
       } else if (isStreaming && idx === messages.length - 1) {
         lines.push({
           key: `${msg.id}:cursor`,
+          msgIdx: idx,
           node: (
             <Text color="yellow" bold>
               {'  │ ▌'}
@@ -299,6 +316,7 @@ export function ChatView({
           .slice(0, 5);
         lines.push({
           key: `${msg.id}:sources`,
+          msgIdx: idx,
           node: (
             <Text color="blue" wrap="truncate-end">
               {'  '}Sources: {sourceNames.join(' · ')}
@@ -310,6 +328,7 @@ export function ChatView({
       if (msg.usage?.total_tokens) {
         lines.push({
           key: `${msg.id}:usage`,
+          msgIdx: idx,
           node: (
             <Text dimColor wrap="truncate-end">
               {'  '}tokens: {msg.usage.total_tokens}
@@ -318,7 +337,7 @@ export function ChatView({
         });
       }
 
-      lines.push({ key: `${msg.id}:gap`, node: <Text> </Text> });
+      lines.push({ key: `${msg.id}:gap`, msgIdx: idx, node: <Text> </Text> });
     });
 
     return lines;
@@ -343,8 +362,33 @@ export function ChatView({
     setScrollOffset((s) => Math.max(0, Math.min(maxOffset, Math.min(s, maxOffset) + delta)));
   };
 
+  useEffect(() => {
+    if (!externalScroll || externalScroll.seq === 0) return;
+    scrollBy(externalScroll.delta);
+  }, [externalScroll]);
+
+  useEffect(() => {
+    if (!externalClick || externalClick.seq === 0) return;
+    // localY is 0-based inside ChatView: 0 = top border, 1..viewportHeight = lines, height-2 = footer
+    if (externalClick.localY === height - 2 && clampedOffset > 0 && externalClick.localX >= width - 10) {
+      setScrollOffset(0);
+      return;
+    }
+    const lineIdx = externalClick.localY - 1;
+    if (lineIdx >= 0 && lineIdx < visibleLines.length) {
+      const clickedLine = visibleLines[lineIdx];
+      if (clickedLine?.msgIdx !== undefined) {
+        setSelectedMsgIdx(clickedLine.msgIdx);
+      }
+    }
+  }, [externalClick]);
+
   useInput(
     (input, key) => {
+      if (isSgrMouseInput(input)) {
+        return;
+      }
+
       if (editingId) {
         if (key.escape) {
           setEditingId(null);

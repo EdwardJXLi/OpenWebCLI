@@ -5,6 +5,7 @@ import type { ServerConfig, SessionUser } from '../../../api/types.js';
 import { loadConfig, setActiveProfile } from '../../../config/store.js';
 import type { ResolvedConnection } from '../../../config/types.js';
 import { buildOAuthLoginUrl, openExternalUrl } from '../../../cli/oidc.js';
+import { useMouse } from '../../utils/useMouse.js';
 import { ModalFrame } from './ModalFrame.js';
 
 export interface AuthProfilesModalProps {
@@ -13,6 +14,8 @@ export interface AuthProfilesModalProps {
   user: SessionUser | null;
   width: number;
   height: number;
+  originX?: number;
+  originY?: number;
   onOpenLogin: () => void;
   onLogout: () => void;
   onClose: () => void;
@@ -24,6 +27,8 @@ export function AuthProfilesModal({
   user,
   width,
   height,
+  originX = 1,
+  originY = 1,
   onOpenLogin,
   onLogout,
   onClose,
@@ -74,10 +79,39 @@ export function AuthProfilesModal({
     }
   });
 
+  useMouse((evt) => {
+    const inside =
+      evt.x >= originX &&
+      evt.x < originX + width &&
+      evt.y >= originY &&
+      evt.y < originY + height;
+    if (!inside) {
+      if (evt.action === 'press' && evt.button === 0) onClose();
+      return;
+    }
+    if (evt.action === 'wheel_up') {
+      setIdx((i) => Math.max(0, i - 1));
+    } else if (evt.action === 'wheel_down') {
+      setIdx((i) => Math.min(Math.max(0, profiles.length - 1), i + 1));
+    } else if (evt.action === 'press' && evt.button === 0) {
+      const contentY = evt.y - originY - 4;
+      const listStart = providers.length > 0 ? 5 : 4;
+      const pIdx = contentY - listStart;
+      if (pIdx >= 0 && pIdx < profiles.length) {
+        const target = profiles[pIdx]!;
+        setIdx(pIdx);
+        void setActiveProfile(target).then(() => {
+          setActive(target);
+          setStatus(`Default profile switched to "${target}" (restart owcli to reconnect)`);
+        });
+      }
+    }
+  });
+
   return (
     <ModalFrame
       title="Account & Profiles"
-      footer="Enter: set default  l: login/switch  x: logout  o: open OIDC  Esc: close"
+      footer="Enter/Click: set default  l: login/switch  x: logout  o: open OIDC  Esc: close"
       width={width}
       height={height}
     >

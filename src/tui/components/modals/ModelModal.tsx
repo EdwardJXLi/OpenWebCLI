@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { ChatParams, OpenWebUIModel } from '../../../api/types.js';
+import { useMouse } from '../../utils/useMouse.js';
 import { TextInput } from '../TextInput.js';
 import { ModalFrame } from './ModalFrame.js';
 
@@ -12,6 +13,8 @@ export interface ModelModalProps {
   initialTab?: 'models' | 'system' | 'params';
   width: number;
   height: number;
+  originX?: number;
+  originY?: number;
   onSelectModel: (modelId: string) => void;
   onSaveSettings: (systemPrompt: string, params: ChatParams) => void;
   onRefreshModels?: () => Promise<void>;
@@ -26,6 +29,8 @@ export function ModelModal({
   initialTab = 'models',
   width,
   height,
+  originX = 1,
+  originY = 1,
   onSelectModel,
   onSaveSettings,
   onRefreshModels,
@@ -68,6 +73,12 @@ export function ModelModal({
   }, [models, query]);
 
   const safeIdx = Math.min(idx, Math.max(0, filtered.length - 1));
+  const maxRows = Math.max(4, height - 9);
+  const start = Math.max(
+    0,
+    Math.min(safeIdx - Math.floor(maxRows / 2), filtered.length - maxRows),
+  );
+  const visible = filtered.slice(start, start + maxRows);
 
   const commitModelSelection = () => {
     const chosen = filtered[safeIdx];
@@ -137,18 +148,59 @@ export function ModelModal({
     }
   });
 
-  const maxRows = Math.max(4, height - 9);
-  const start = Math.max(
-    0,
-    Math.min(safeIdx - Math.floor(maxRows / 2), filtered.length - maxRows),
-  );
-  const visible = filtered.slice(start, start + maxRows);
+  useMouse((evt) => {
+    const inside =
+      evt.x >= originX &&
+      evt.x < originX + width &&
+      evt.y >= originY &&
+      evt.y < originY + height;
+    if (!inside) {
+      if (evt.action === 'press' && evt.button === 0) onClose();
+      return;
+    }
+    if (tab === 'models') {
+      if (evt.action === 'wheel_up') {
+        setIdx((i) => Math.max(0, i - 1));
+        return;
+      }
+      if (evt.action === 'wheel_down') {
+        setIdx((i) => Math.min(Math.max(0, filtered.length - 1), i + 1));
+        return;
+      }
+    }
+    if (evt.action === 'press' && evt.button === 0) {
+      const contentY = evt.y - originY - 4;
+      const localX = evt.x - originX - 2;
+      if (contentY === 0) {
+        const modelsTabLen = `[1] Models (${models.length})`.length;
+        if (localX <= modelsTabLen) setTab('models');
+        else if (localX <= modelsTabLen + 2 + '[2] System Prompt'.length) setTab('system');
+        else setTab('params');
+        return;
+      }
+      if (tab === 'models') {
+        const itemIdx = contentY - 4;
+        if (itemIdx >= 0 && itemIdx < visible.length) {
+          const chosen = visible[itemIdx];
+          if (chosen) {
+            onSelectModel(chosen.id);
+            onClose();
+          }
+        }
+      } else if (tab === 'params') {
+        if (contentY === 4) setParamField(0);
+        else if (contentY === 6) setParamField(1);
+        else if (contentY === 8) setParamField(2);
+        else if (contentY === 10) setParamField(3);
+      }
+    }
+  });
 
   return (
     <ModalFrame
       title="Models & Parameters"
       subtitle={refreshing ? 'Refreshing...' : 'Tab: switch tab  Ctrl+R: refresh'}
-      footer="Enter: select/save  ↑/↓: move  Tab: next tab  Esc: close"
+      footer="Enter/Click: select/save  ↑/↓: move  Tab: next tab  Esc: close"
       width={width}
       height={height}
     >

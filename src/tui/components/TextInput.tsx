@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Text, useInput } from 'ink';
+import { isSgrMouseInput } from '../utils/mouse.js';
 
 export interface TextInputProps {
   value: string;
@@ -28,6 +29,10 @@ export function TextInput({
 
   useInput(
     (input, key) => {
+      if (isSgrMouseInput(input)) {
+        return;
+      }
+
       if (key.upArrow || key.downArrow || key.tab || (key.ctrl && input === 'c')) {
         return;
       }

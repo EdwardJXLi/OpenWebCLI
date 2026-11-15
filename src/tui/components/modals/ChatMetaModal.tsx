@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { OpenWebUIClient } from '../../../api/client.js';
 import type { FolderItem, TagItem } from '../../../api/types.js';
+import { useMouse } from '../../utils/useMouse.js';
 import { TextInput } from '../TextInput.js';
 import { ModalFrame } from './ModalFrame.js';
 
@@ -13,6 +14,8 @@ export interface ChatMetaModalProps {
   initialTab?: 'tags' | 'folder';
   width: number;
   height: number;
+  originX?: number;
+  originY?: number;
   onUpdated: () => void;
   onClose: () => void;
 }
@@ -25,6 +28,8 @@ export function ChatMetaModal({
   initialTab = 'tags',
   width,
   height,
+  originX = 1,
+  originY = 1,
   onUpdated,
   onClose,
 }: ChatMetaModalProps): React.JSX.Element {
@@ -50,6 +55,19 @@ export function ChatMetaModal({
   ];
   const safeFolderIdx = Math.min(folderIdx, Math.max(0, folderOptions.length - 1));
 
+  const moveToOption = (chosen: { id: string | null; name: string }) => {
+    if (!chatId) return;
+    void client
+      .moveChatToFolder(chatId, chosen.id)
+      .then(() => {
+        setStatus(`Moved to ${chosen.name}`);
+        onUpdated();
+      })
+      .catch((err: unknown) =>
+        setStatus(err instanceof Error ? err.message : 'Move failed'),
+      );
+  };
+
   useInput((input, key) => {
     if (key.escape) {
       if (creatingFolder) {
@@ -73,15 +91,45 @@ export function ChatMetaModal({
       } else if (key.return) {
         const chosen = folderOptions[safeFolderIdx];
         if (chosen) {
-          void client
-            .moveChatToFolder(chatId, chosen.id)
-            .then(() => {
-              setStatus(`Moved to ${chosen.name}`);
-              onUpdated();
-            })
-            .catch((err: unknown) =>
-              setStatus(err instanceof Error ? err.message : 'Move failed'),
-            );
+          moveToOption(chosen);
+        }
+      }
+    }
+  });
+
+  useMouse((evt) => {
+    const inside =
+      evt.x >= originX &&
+      evt.x < originX + width &&
+      evt.y >= originY &&
+      evt.y < originY + height;
+    if (!inside) {
+      if (evt.action === 'press' && evt.button === 0) onClose();
+      return;
+    }
+    if (tab === 'folder' && !creatingFolder) {
+      if (evt.action === 'wheel_up') {
+        setFolderIdx((i) => Math.max(0, i - 1));
+        return;
+      }
+      if (evt.action === 'wheel_down') {
+        setFolderIdx((i) => Math.min(Math.max(0, folderOptions.length - 1), i + 1));
+        return;
+      }
+    }
+    if (evt.action === 'press' && evt.button === 0 && chatId) {
+      const contentY = evt.y - originY - 4;
+      const localX = evt.x - originX - 2;
+      if (contentY === 0) {
+        const tagsLen = `[1] Tags (${tags.length})`.length;
+        setTab(localX <= tagsLen ? 'tags' : 'folder');
+        return;
+      }
+      if (tab === 'folder' && !creatingFolder) {
+        const itemIdx = contentY - 2;
+        if (itemIdx >= 0 && itemIdx < folderOptions.length) {
+          setFolderIdx(itemIdx);
+          moveToOption(folderOptions[itemIdx]!);
         }
       }
     }
@@ -99,7 +147,7 @@ export function ChatMetaModal({
     <ModalFrame
       title="Chat Tags & Folder"
       subtitle="Tab: switch tab"
-      footer={tab === 'folder' ? 'Enter: move  n: new folder  Esc: close' : 'Enter: add tag  Esc: close'}
+      footer={tab === 'folder' ? 'Enter/Click: move  n: new folder  Esc: close' : 'Enter: add tag  Esc: close'}
       width={width}
       height={height}
     >

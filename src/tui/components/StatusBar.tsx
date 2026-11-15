@@ -35,9 +35,14 @@ export function StatusBar({
   if (selectedToolCount > 0) badges.push({ label: `Tools:${selectedToolCount}`, color: 'cyan' });
   if (attachments.length > 0) badges.push({ label: `RAG:${attachments.length}`, color: 'magenta' });
 
-  const titleMax = Math.max(12, Math.floor(width * 0.24));
+  const innerWidth = Math.max(20, width - 4);
+  const rightBudget = Math.min(Math.floor(innerWidth * 0.42), 46);
+  const leftBudget = Math.max(12, innerWidth - rightBudget - 2);
+  const titleMax = Math.max(8, Math.floor(leftBudget * 0.4));
   const clippedTitle =
     chatTitle.length > titleMax ? `${chatTitle.slice(0, titleMax - 1)}…` : chatTitle;
+
+  const accountText = `${userName ? `${userName}@` : ''}${profileName} (${serverUrl.replace(/^https?:\/\//, '')})`;
 
   return (
     <Box
@@ -46,36 +51,38 @@ export function StatusBar({
       paddingX={1}
       justifyContent="space-between"
       width={width}
+      height={3}
     >
-      <Box gap={1}>
-        <Text bold color="cyan">
-          ◆ owcli
-        </Text>
-        <Text dimColor>│</Text>
-        <Text bold color="green">
-          {modelId ?? '(no model)'}
-        </Text>
-        <Text dimColor>│</Text>
-        <Text color="white" bold>
-          {clippedTitle}
-        </Text>
-        {isStreaming && (
-          <Text color="yellow" bold>
-            ● streaming (Esc stop)
+      <Box width={leftBudget} height={1}>
+        <Text wrap="truncate-end">
+          <Text bold color="cyan">
+            ◆ owcli
           </Text>
-        )}
+          <Text dimColor> │ </Text>
+          <Text bold color="green">
+            {modelId ?? '(no model)'}
+          </Text>
+          <Text dimColor> │ </Text>
+          <Text color="white" bold>
+            {clippedTitle}
+          </Text>
+          {isStreaming && (
+            <Text color="yellow" bold>
+              {' '}
+              ● streaming
+            </Text>
+          )}
+        </Text>
       </Box>
-      <Box gap={1}>
-        {badges.map((b) => (
-          <Text key={b.label} color={b.color} bold>
-            [{b.label}]
-          </Text>
-        ))}
-        <Text color="blue">
-          {userName ? `${userName}@` : ''}
-          {profileName}
+      <Box width={rightBudget} justifyContent="flex-end" height={1}>
+        <Text wrap="truncate-end">
+          {badges.map((b) => (
+            <Text key={b.label} color={b.color} bold>
+              [{b.label}]{' '}
+            </Text>
+          ))}
+          <Text color="blue">{accountText}</Text>
         </Text>
-        <Text dimColor>({serverUrl.replace(/^https?:\/\//, '')})</Text>
       </Box>
     </Box>
   );

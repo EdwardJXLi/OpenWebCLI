@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { OpenWebUIClient } from '../../../api/client.js';
 import type { ChatAttachment, FileItem, KnowledgeItem } from '../../../api/types.js';
+import { useMouse } from '../../utils/useMouse.js';
 import { TextInput } from '../TextInput.js';
 import { ModalFrame } from './ModalFrame.js';
 
@@ -11,6 +12,8 @@ export interface RagModalProps {
   initialTab?: 'upload' | 'files' | 'knowledge';
   width: number;
   height: number;
+  originX?: number;
+  originY?: number;
   onToggleAttachment: (attachment: ChatAttachment) => void;
   onClose: () => void;
 }
@@ -21,6 +24,8 @@ export function RagModal({
   initialTab = 'knowledge',
   width,
   height,
+  originX = 1,
+  originY = 1,
   onToggleAttachment,
   onClose,
 }: RagModalProps): React.JSX.Element {
@@ -53,6 +58,26 @@ export function RagModal({
 
   const listLen = tab === 'files' ? files.length : tab === 'knowledge' ? knowledge.length : 0;
   const safeIdx = Math.min(idx, Math.max(0, listLen - 1));
+  const maxRows = Math.max(4, height - 9);
+  const start = Math.max(0, Math.min(safeIdx - Math.floor(maxRows / 2), listLen - maxRows));
+
+  const toggleItemAt = (targetIdx: number) => {
+    if (tab === 'files' && files[targetIdx]) {
+      const f = files[targetIdx]!;
+      onToggleAttachment({
+        type: 'file',
+        id: f.id,
+        name: f.filename ?? f.meta?.name ?? f.id,
+      });
+    } else if (tab === 'knowledge' && knowledge[targetIdx]) {
+      const k = knowledge[targetIdx]!;
+      onToggleAttachment({
+        type: 'collection',
+        id: k.id,
+        name: k.name,
+      });
+    }
+  };
 
   useInput((_input, key) => {
     if (key.escape) {
@@ -72,20 +97,53 @@ export function RagModal({
       } else if (key.downArrow) {
         setIdx((i) => Math.min(Math.max(0, listLen - 1), i + 1));
       } else if (key.return || _input === ' ') {
-        if (tab === 'files' && files[safeIdx]) {
-          const f = files[safeIdx]!;
-          onToggleAttachment({
-            type: 'file',
-            id: f.id,
-            name: f.filename ?? f.meta?.name ?? f.id,
-          });
-        } else if (tab === 'knowledge' && knowledge[safeIdx]) {
-          const k = knowledge[safeIdx]!;
-          onToggleAttachment({
-            type: 'collection',
-            id: k.id,
-            name: k.name,
-          });
+        toggleItemAt(safeIdx);
+      }
+    }
+  });
+
+  useMouse((evt) => {
+    const inside =
+      evt.x >= originX &&
+      evt.x < originX + width &&
+      evt.y >= originY &&
+      evt.y < originY + height;
+    if (!inside) {
+      if (evt.action === 'press' && evt.button === 0) onClose();
+      return;
+    }
+    if ((tab === 'files' || tab === 'knowledge') && evt.action === 'wheel_up') {
+      setIdx((i) => Math.max(0, i - 1));
+      return;
+    }
+    if ((tab === 'files' || tab === 'knowledge') && evt.action === 'wheel_down') {
+      setIdx((i) => Math.min(Math.max(0, listLen - 1), i + 1));
+      return;
+    }
+    if (evt.action === 'press' && evt.button === 0) {
+      const contentY = evt.y - originY - 4;
+      const localX = evt.x - originX - 2;
+      if (contentY === 0) {
+        const kbLen = `[1] Knowledge (${knowledge.length})`.length;
+        const filesLen = `[2] Uploaded Files (${files.length})`.length;
+        if (localX <= kbLen) {
+          setIdx(0);
+          setTab('knowledge');
+        } else if (localX <= kbLen + 2 + filesLen) {
+          setIdx(0);
+          setTab('files');
+        } else {
+          setIdx(0);
+          setTab('upload');
+        }
+        return;
+      }
+      if (tab === 'files' || tab === 'knowledge') {
+        const rowOffset = contentY - 2;
+        if (rowOffset >= 0 && rowOffset < maxRows && start + rowOffset < listLen) {
+          const target = start + rowOffset;
+          setIdx(target);
+          toggleItemAt(target);
         }
       }
     }
@@ -111,14 +169,11 @@ export function RagModal({
     }
   };
 
-  const maxRows = Math.max(4, height - 9);
-  const start = Math.max(0, Math.min(safeIdx - Math.floor(maxRows / 2), listLen - maxRows));
-
   return (
     <ModalFrame
       title="Files & Knowledge Bases (RAG)"
       subtitle="Tab: switch tab"
-      footer="Enter/Space: attach or detach  Tab: next tab  Esc: close"
+      footer="Enter/Space/Click: attach or detach  Tab: next tab  Esc: close"
       width={width}
       height={height}
     >

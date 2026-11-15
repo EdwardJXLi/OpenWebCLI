@@ -8,6 +8,7 @@ import type {
   ServerConfig,
   ToolItem,
 } from '../../../api/types.js';
+import { useMouse } from '../../utils/useMouse.js';
 import { ModalFrame } from './ModalFrame.js';
 
 export interface FeaturesToolsModalProps {
@@ -19,6 +20,8 @@ export interface FeaturesToolsModalProps {
   functionCalling?: string;
   width: number;
   height: number;
+  originX?: number;
+  originY?: number;
   onToggleFeature: (key: keyof ChatFeatures) => void;
   onToggleTool: (toolId: string) => void;
   onCycleFunctionCalling?: () => void;
@@ -45,6 +48,8 @@ export function FeaturesToolsModal({
   functionCalling = 'native',
   width,
   height,
+  originX = 1,
+  originY = 1,
   onToggleFeature,
   onToggleTool,
   onCycleFunctionCalling,
@@ -70,6 +75,19 @@ export function FeaturesToolsModal({
     .filter(([, enabled]) => enabled)
     .map(([name]) => name);
 
+  const toggleIndex = (targetIdx: number) => {
+    if (targetIdx < FEATURE_ITEMS.length) {
+      onToggleFeature(FEATURE_ITEMS[targetIdx]!.key);
+    } else if (hasModeRow && targetIdx === FEATURE_ITEMS.length) {
+      onCycleFunctionCalling?.();
+    } else {
+      const tool = tools[targetIdx - FEATURE_ITEMS.length - modeOffset];
+      if (tool) {
+        onToggleTool(tool.id);
+      }
+    }
+  };
+
   useInput((input, key) => {
     if (key.escape) {
       onClose();
@@ -80,15 +98,50 @@ export function FeaturesToolsModal({
     } else if (key.downArrow || input === 'j') {
       setIdx((i) => Math.min(Math.max(0, totalItems - 1), i + 1));
     } else if (key.return || input === ' ') {
-      if (safeIdx < FEATURE_ITEMS.length) {
-        onToggleFeature(FEATURE_ITEMS[safeIdx]!.key);
-      } else if (hasModeRow && safeIdx === FEATURE_ITEMS.length) {
-        onCycleFunctionCalling?.();
-      } else {
-        const tool = tools[safeIdx - FEATURE_ITEMS.length - modeOffset];
-        if (tool) {
-          onToggleTool(tool.id);
-        }
+      toggleIndex(safeIdx);
+    }
+  });
+
+  useMouse((evt) => {
+    const inside =
+      evt.x >= originX &&
+      evt.x < originX + width &&
+      evt.y >= originY &&
+      evt.y < originY + height;
+    if (!inside) {
+      if (evt.action === 'press' && evt.button === 0) onClose();
+      return;
+    }
+    if (evt.action === 'wheel_up') {
+      setIdx((i) => Math.max(0, i - 1));
+      return;
+    }
+    if (evt.action === 'wheel_down') {
+      setIdx((i) => Math.min(Math.max(0, totalItems - 1), i + 1));
+      return;
+    }
+    if (evt.action === 'press' && evt.button === 0) {
+      const contentY = evt.y - originY - 4;
+      const base = selectedModel ? 2 : 0;
+      const featureStart = base + 1;
+      if (contentY >= featureStart && contentY < featureStart + FEATURE_ITEMS.length) {
+        const target = contentY - featureStart;
+        setIdx(target);
+        toggleIndex(target);
+        return;
+      }
+      if (hasModeRow && contentY === featureStart + FEATURE_ITEMS.length + 1) {
+        setIdx(FEATURE_ITEMS.length);
+        toggleIndex(FEATURE_ITEMS.length);
+        return;
+      }
+      const toolsHeadingY =
+        featureStart + FEATURE_ITEMS.length + (hasModeRow ? 3 : 1);
+      const toolIdx = contentY - (toolsHeadingY + 1);
+      if (toolIdx >= 0 && toolIdx < tools.length) {
+        const target = FEATURE_ITEMS.length + modeOffset + toolIdx;
+        setIdx(target);
+        toggleIndex(target);
       }
     }
   });
@@ -97,7 +150,7 @@ export function FeaturesToolsModal({
     <ModalFrame
       title="Features, Capabilities & Tools"
       subtitle={selectedModel?.id}
-      footer="Space/Enter: toggle  Esc: close"
+      footer="Space/Enter/Click: toggle  Esc: close"
       width={width}
       height={height}
     >

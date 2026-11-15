@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { ChatTitleIdResponse, FolderItem } from '../../api/types.js';
+import { isSgrMouseInput } from '../utils/mouse.js';
 import { TextInput } from './TextInput.js';
 
 export type SidebarFilter = 'all' | 'pinned' | 'archived';
@@ -33,6 +34,7 @@ export interface SidebarProps {
   filter: SidebarFilter;
   searchQuery: string;
   focused: boolean;
+  externalMouse?: { seq: number; action: 'wheel_up' | 'wheel_down' | 'click'; localY: number; localX: number };
   width: number;
   height: number;
   onChangeFilter: (filter: SidebarFilter) => void;
@@ -61,6 +63,7 @@ export function Sidebar({
   filter,
   searchQuery,
   focused,
+  externalMouse,
   width,
   height,
   onChangeFilter,
@@ -245,8 +248,73 @@ export function Sidebar({
     ensureVisible(nextIdx);
   };
 
+  useEffect(() => {
+    if (!externalMouse || externalMouse.seq === 0) return;
+    if (externalMouse.action === 'wheel_up') {
+      setScrollTop((s) => Math.max(0, Math.min(s, maxScrollTop) - 2));
+      return;
+    }
+    if (externalMouse.action === 'wheel_down') {
+      setScrollTop((s) => Math.min(maxScrollTop, Math.min(s, maxScrollTop) + 2));
+      return;
+    }
+    if (externalMouse.action === 'click') {
+      // localY is 0-based inside Sidebar:
+      // 0 = top border, 1 = header, 2 = search/hint, 3 = marginTop spacer, 4.. = list rows
+      if (externalMouse.localY === 1) {
+        // Filter tabs aligned at right edge: `1:All 2:Pin 3:Arch`
+        const rightEnd = width - 2;
+        const archStart = rightEnd - 6;
+        const pinStart = archStart - 6;
+        const allStart = pinStart - 6;
+        if (externalMouse.localX >= archStart && externalMouse.localX <= rightEnd) {
+          onChangeFilter('archived');
+          setSelectedIndex(0);
+          setScrollTop(0);
+        } else if (externalMouse.localX >= pinStart && externalMouse.localX < archStart) {
+          onChangeFilter('pinned');
+          setSelectedIndex(0);
+          setScrollTop(0);
+        } else if (externalMouse.localX >= allStart && externalMouse.localX < pinStart) {
+          onChangeFilter('all');
+          setSelectedIndex(0);
+          setScrollTop(0);
+        }
+        return;
+      }
+      if (externalMouse.localY === 2) {
+        // Action hints: `/:find n:new N:dir`
+        if (externalMouse.localX <= 8) {
+          setSearching(true);
+        } else if (externalMouse.localX <= 14) {
+          onNewChat();
+        } else if (externalMouse.localX <= 22) {
+          setNewFolderName('');
+          setCreatingFolder(true);
+        }
+        return;
+      }
+      const listRowIdx = externalMouse.localY - 4;
+      if (listRowIdx >= 0 && listRowIdx < listViewport) {
+        const targetIdx = clampedScrollTop + listRowIdx;
+        const target = rows[targetIdx];
+        if (!target || target.kind === 'section') return;
+        setSelectedIndex(targetIdx);
+        if (target.kind === 'folder') {
+          onToggleFolder(target.folder);
+        } else if (target.kind === 'chat') {
+          onSelectChat(target.chat.id);
+        }
+      }
+    }
+  }, [externalMouse]);
+
   useInput(
     (input, key) => {
+      if (isSgrMouseInput(input)) {
+        return;
+      }
+
       if (searching || renamingTarget || creatingFolder) {
         if (key.escape) {
           setSearching(false);

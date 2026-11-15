@@ -5,6 +5,7 @@ import type { ServerConfig, SigninResult } from '../../api/types.js';
 import { buildOAuthLoginUrl, extractTokenFromInput, openExternalUrl } from '../../cli/oidc.js';
 import { normalizeServerUrl, upsertProfile } from '../../config/store.js';
 import type { AuthType, ResolvedConnection } from '../../config/types.js';
+import { useMouse } from '../utils/useMouse.js';
 import { useTerminalSize } from '../utils/useTerminalSize.js';
 import { TextInput } from './TextInput.js';
 
@@ -390,6 +391,65 @@ export function LoginScreen({
   const cardWidth = Math.min(72, Math.max(48, columns - 8));
   const innerWidth = cardWidth - 6;
   const divider = '─'.repeat(Math.max(20, innerWidth));
+
+  useMouse((evt) => {
+    if (busy) return;
+    if (step === 'method') {
+      if (evt.action === 'wheel_up') {
+        setMethodIdx((i) => Math.max(0, i - 1));
+        return;
+      }
+      if (evt.action === 'wheel_down') {
+        setMethodIdx((i) => Math.min(methodOptions.length - 1, i + 1));
+        return;
+      }
+    }
+    if (evt.action === 'press' && evt.button === 0) {
+      const cardX = Math.floor((columns - cardWidth) / 2) + 1;
+      // Approximate row offset from top of screen based on card height
+      const approxCardHeight =
+        step === 'server'
+          ? 20
+          : step === 'method'
+            ? 12 + methodOptions.length + 1
+            : 18;
+      const cardY = Math.floor((rows - approxCardHeight) / 2) + 1;
+      const localY = evt.y - cardY;
+      if (evt.x < cardX || evt.x >= cardX + cardWidth) return;
+
+      if (step === 'server') {
+        // Field 0 around localY 7..10, Field 1 around 12..15
+        if (localY >= 7 && localY <= 10) setServerField(0);
+        else if (localY >= 12 && localY <= 15) setServerField(1);
+      } else if (step === 'method') {
+        // Option rows start after header + stepper + prompt (~8 rows from card top)
+        let rowCursor = 8;
+        for (let i = 0; i < methodOptions.length; i++) {
+          const span = i === safeMethodIdx ? 2 : 1;
+          if (localY >= rowCursor && localY < rowCursor + span) {
+            setMethodIdx(i);
+            selectMethod(methodOptions[i]!);
+            return;
+          }
+          rowCursor += span;
+        }
+      } else if (step === 'credentials' && selectedMethod) {
+        const maxFields =
+          selectedMethod.id === 'signup'
+            ? 3
+            : selectedMethod.id === 'password' ||
+                selectedMethod.id === 'ldap' ||
+                selectedMethod.id === 'trusted_header'
+              ? 2
+              : 1;
+        if (maxFields > 1) {
+          if (localY >= 8 && localY <= 11) setCredField(0);
+          else if (localY >= 13 && localY <= 16) setCredField(1);
+          else if (maxFields === 3 && localY >= 18 && localY <= 21) setCredField(2);
+        }
+      }
+    }
+  });
 
   const renderField = (
     label: string,
