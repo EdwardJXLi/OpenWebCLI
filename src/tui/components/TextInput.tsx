@@ -119,21 +119,22 @@ export function TextInput({
 
   if (!displayed) {
     const shownPlaceholder =
-      maxWidth && maxWidth > 2 && placeholder.length > maxWidth - 1
-        ? `${placeholder.slice(0, maxWidth - 2)}…`
+      maxWidth && maxWidth > 2 && placeholder.length > maxWidth
+        ? `${placeholder.slice(0, maxWidth - 1)}…`
         : placeholder;
     if (!focus) {
       return (
         <Text dimColor wrap="truncate-end">
-          {' '}
           {shownPlaceholder}
         </Text>
       );
     }
+    const [firstChar = ' ', ...restChars] = Array.from(shownPlaceholder);
+    const restPlaceholder = restChars.join('');
     return (
       <Text wrap="truncate-end">
-        <Text inverse> </Text>
-        <Text dimColor>{shownPlaceholder}</Text>
+        <Text inverse>{firstChar}</Text>
+        {restPlaceholder && <Text dimColor>{restPlaceholder}</Text>}
       </Text>
     );
   }
