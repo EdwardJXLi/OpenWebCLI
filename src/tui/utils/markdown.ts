@@ -88,6 +88,55 @@ function visibleLength(str: string): number {
   return displayWidth(str);
 }
 
+export function wrapDisplayWidth(str: string, width: number): string[] {
+  const limit = Math.max(1, width);
+  const lines: string[] = [];
+  for (const rawLine of str.split('\n')) {
+    const words = rawLine.match(/\S+\s*/g) ?? [];
+    if (words.length === 0) {
+      lines.push('');
+      continue;
+    }
+    let current = '';
+    let currentWidth = 0;
+    const flush = () => {
+      lines.push(current.trimEnd());
+      current = '';
+      currentWidth = 0;
+    };
+    for (const word of words) {
+      const wordWidth = displayWidth(word);
+      if (wordWidth > limit) {
+        if (current) {
+          flush();
+        }
+        let chunk = '';
+        let chunkWidth = 0;
+        for (const ch of word) {
+          const chWidth = charWidth(ch.codePointAt(0) ?? 0);
+          if (chunk && chunkWidth + chWidth > limit) {
+            lines.push(chunk);
+            chunk = '';
+            chunkWidth = 0;
+          }
+          chunk += ch;
+          chunkWidth += chWidth;
+        }
+        current = chunk;
+        currentWidth = chunkWidth;
+        continue;
+      }
+      if (current && currentWidth + wordWidth > limit) {
+        flush();
+      }
+      current += word;
+      currentWidth += wordWidth;
+    }
+    flush();
+  }
+  return lines;
+}
+
 function balanceOsc8Lines(lines: string[]): string[] {
   let activeUrl = '';
   return lines.map((line) => {

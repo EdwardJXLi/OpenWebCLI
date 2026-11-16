@@ -8,6 +8,7 @@ import {
   renderMarkdown,
   renderMarkdownLines,
   slicePlainColumns,
+  wrapDisplayWidth,
 } from '../src/tui/utils/markdown.js';
 import {
   extractSelectedText,
@@ -36,6 +37,14 @@ describe('markdown renderer', () => {
     assert.ok(rendered.includes('world'));
     assert.ok(rendered.includes('First item'));
     assert.ok(rendered.includes('const x = 1;'));
+  });
+
+  it('wraps plain text by display width and preserves explicit line breaks', () => {
+    assert.deepEqual(wrapDisplayWidth('abcdefghij', 4), ['abcd', 'efgh', 'ij']);
+    assert.deepEqual(wrapDisplayWidth('ab\ncd', 4), ['ab', 'cd']);
+    assert.deepEqual(wrapDisplayWidth('日本', 3), ['日', '本']);
+    assert.deepEqual(wrapDisplayWidth('ab 日', 4), ['ab', '日']);
+    assert.deepEqual(wrapDisplayWidth('hello world', 7), ['hello', 'world']);
   });
 
   it('extracts accurate link spans and OSC 8 sequences for markdown and code URLs', () => {

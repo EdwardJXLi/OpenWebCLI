@@ -17,6 +17,7 @@ import {
   isClickableUrl,
   renderMarkdownLines,
   slicePlainColumns,
+  wrapDisplayWidth,
   wrapOsc8,
   type MarkdownLinkSpan,
 } from '../utils/markdown.js';
@@ -490,10 +491,17 @@ export function ChatView({
       const displayText = getMessageText(msg);
 
       if (errorText) {
-        lines.push({
-          key: `${msg.id}:err`,
-          msgIdx: idx,
-          ansi: chalk.red.bold(`  ✖ Error: ${errorText}`),
+        const errorLabel = '  ✖ Error: ';
+        const errorWidth = Math.max(10, innerWidth - errorLabel.length);
+        wrapDisplayWidth(errorText, errorWidth).forEach((line, lineIdx) => {
+          lines.push({
+            key: `${msg.id}:err-${lineIdx}`,
+            msgIdx: idx,
+            ansi:
+              lineIdx === 0
+                ? `${chalk.red.bold(errorLabel)}${chalk.red(line)}`
+                : `${' '.repeat(errorLabel.length)}${chalk.red(line)}`,
+          });
         });
       } else if (displayText) {
         const formattedLines = renderMarkdownLines(displayText, contentWidth);
