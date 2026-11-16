@@ -36,6 +36,7 @@ export interface RenderedLine {
   openUrl?: string;
   traceKey?: string;
   traceOpen?: boolean;
+  branchNav?: { messageId: string; startCol: number; endCol: number };
 }
 
 const FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -356,9 +357,17 @@ export function ChatView({
       const ruleStyled = chalk.dim(` ${'─'.repeat(ruleWidth)} `);
       const timeStyled = timeLabel ? chalk.dim(timeLabel) : '';
 
+      const branchStartCol = displayWidth(`${prefixStyled}${tagStyled}`);
       lines.push({
         key: `${msg.id}:hdr`,
         msgIdx: idx,
+        branchNav: branchLabel
+          ? {
+              messageId: msg.id,
+              startCol: branchStartCol,
+              endCol: branchStartCol + branchLabel.length,
+            }
+          : undefined,
         ansi: `${prefixStyled}${tagStyled}${branchStyled}${ruleStyled}${timeStyled}`,
       });
 
@@ -729,8 +738,20 @@ export function ChatView({
         let nextHover: HoveredLink | null = null;
         if (localX >= 0 && localX < width && localY >= 1 && localY <= visLen) {
           const line = visibleLinesRef.current[localY - 1];
+          const branchCol = localX - 2;
+          const branchSpan =
+            line?.branchNav &&
+            branchCol >= line.branchNav.startCol &&
+            branchCol < line.branchNav.endCol
+              ? {
+                  startCol: line.branchNav.startCol,
+                  endCol: line.branchNav.endCol,
+                  url: '',
+                }
+              : undefined;
           const hitLink =
             findClickedLink(line, localX) ??
+            branchSpan ??
             (line?.openUrl
               ? { startCol: 0, endCol: displayWidth(line.ansi), url: line.openUrl }
               : undefined);
@@ -782,6 +803,15 @@ export function ChatView({
         setSelection(null);
         if (drag.pressLocalY >= 1 && drag.pressLocalY <= visLen) {
           const clickedLine = visibleLinesRef.current[drag.pressLocalY - 1];
+          if (clickedLine?.branchNav) {
+            const nav = clickedLine.branchNav;
+            const col = drag.pressLocalX - 2;
+            if (col >= nav.startCol && col < nav.endCol) {
+              const direction = col - nav.startCol === 2 ? 'prev' : 'next';
+              onSwitchBranch(nav.messageId, direction);
+              return;
+            }
+          }
           if (clickedLine?.traceKey) {
             const key = clickedLine.traceKey;
             const nextOpen = !(clickedLine.traceOpen ?? false);
