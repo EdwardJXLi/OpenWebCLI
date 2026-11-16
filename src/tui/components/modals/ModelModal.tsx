@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { ChatParams, OpenWebUIModel } from '../../../api/types.js';
 import { useMouse } from '../../utils/useMouse.js';
+import { normalizeNewlines } from '../../utils/multiline.js';
+import { MultilineTextInput } from '../MultilineTextInput.js';
 import { TextInput } from '../TextInput.js';
 import { ModalFrame } from './ModalFrame.js';
 
@@ -46,7 +48,28 @@ export function ModelModal({
   });
   const [refreshing, setRefreshing] = useState(false);
 
-  const [draftSystem, setDraftSystem] = useState(systemPrompt);
+  const [draftSystem, setDraftSystem] = useState(() => normalizeNewlines(systemPrompt));
+  const [systemScrollRequest, setSystemScrollRequest] = useState({ seq: 0, delta: 0 });
+  const [systemClickRequest, setSystemClickRequest] = useState({ seq: 0, row: 0, col: 0 });
+  const [systemStatus, setSystemStatus] = useState({
+    line: 1,
+    totalLines: 1,
+    canScrollUp: false,
+    canScrollDown: false,
+  });
+  const handleSystemStatusChange = useCallback(
+    (next: { line: number; totalLines: number; canScrollUp: boolean; canScrollDown: boolean }) => {
+      setSystemStatus((prev) =>
+        prev.line === next.line &&
+        prev.totalLines === next.totalLines &&
+        prev.canScrollUp === next.canScrollUp &&
+        prev.canScrollDown === next.canScrollDown
+          ? prev
+          : next,
+      );
+    },
+    [],
+  );
   const [paramField, setParamField] = useState<0 | 1 | 2 | 3>(0);
   const [tempInput, setTempInput] = useState(
     params.temperature !== undefined ? String(params.temperature) : '',
@@ -79,6 +102,15 @@ export function ModelModal({
     : `[1] Models (${models.length})`;
   const systemTabLabel = compactTabs ? '[2] System' : '[2] System Prompt';
   const paramsTabLabel = compactTabs ? '[3] Params' : '[3] Parameters';
+
+  const systemAreaHeight = Math.max(4, height - 10);
+  const showSystemActionRow = systemAreaHeight >= 5;
+  const systemBoxHeight = Math.max(3, systemAreaHeight - 1 - (showSystemActionRow ? 1 : 0));
+  const systemEditorInnerHeight = Math.max(1, systemBoxHeight - 2);
+  const systemEditorInnerWidth = Math.max(10, modalInner - 4);
+  const saveLabel = '[ Save (Ctrl+S) ]';
+  const clearLabel = '[ Clear ]';
+  const cancelLabel = '[ Cancel ]';
 
   const safeIdx = Math.min(idx, Math.max(0, filtered.length - 1));
   const maxRows = Math.max(3, height - 12);
@@ -122,6 +154,9 @@ export function ModelModal({
   };
 
   useInput((input, key) => {
+    if (key.eventType === 'release') {
+      return;
+    }
     if (key.escape) {
       onClose();
       return;
@@ -185,6 +220,15 @@ export function ModelModal({
         setIdx((i) => Math.min(Math.max(0, filtered.length - 1), i + 1));
         return;
       }
+    } else if (tab === 'system') {
+      if (evt.action === 'wheel_up') {
+        setSystemScrollRequest((r) => ({ seq: r.seq + 1, delta: -2 }));
+        return;
+      }
+      if (evt.action === 'wheel_down') {
+        setSystemScrollRequest((r) => ({ seq: r.seq + 1, delta: 2 }));
+        return;
+      }
     }
     if (evt.action === 'press' && evt.button === 0) {
       const contentY = evt.y - originY - 4;
@@ -205,6 +249,24 @@ export function ModelModal({
             onClose();
           }
         }
+      } else if (tab === 'system') {
+        if (contentY >= 4 && contentY < 4 + systemEditorInnerHeight) {
+          setSystemClickRequest((r) => ({
+            seq: r.seq + 1,
+            row: contentY - 4,
+            col: Math.max(0, localX - 2),
+          }));
+        } else if (showSystemActionRow && contentY === 3 + systemBoxHeight) {
+          const clearStart = saveLabel.length + 2;
+          const cancelStart = clearStart + clearLabel.length + 2;
+          if (localX >= 0 && localX < saveLabel.length) {
+            saveAllParams();
+          } else if (localX >= clearStart && localX < clearStart + clearLabel.length) {
+            setDraftSystem('');
+          } else if (localX >= cancelStart && localX < cancelStart + cancelLabel.length) {
+            onClose();
+          }
+        }
       } else if (tab === 'params') {
         if (contentY === 4) setParamField(0);
         else if (contentY === 6) setParamField(1);
@@ -215,12 +277,23 @@ export function ModelModal({
   });
 
   const inputMax = Math.max(10, modalInner - 14);
+  const subtitle = refreshing
+    ? 'Refreshing...'
+    : tab === 'models'
+      ? 'Tab: tab  Ctrl+R: refresh'
+      : 'Tab: tab';
+  const footer =
+    tab === 'models'
+      ? 'Enter/Click: select  ↑/↓: move  Tab/S-Tab: tab  Esc: close'
+      : tab === 'system'
+        ? 'Enter: newline  Ctrl+S: save  ↑/↓: move  Tab/S-Tab: tab  Esc: close'
+        : 'Enter: save  ↑/↓: field  Tab/S-Tab: tab  Esc: close';
 
   return (
     <ModalFrame
       title="Models & Parameters"
-      subtitle={refreshing ? 'Refreshing...' : 'Tab: tab  Ctrl+R: refresh'}
-      footer="Enter/Click: select  ↑/↓: move  Tab/S-Tab: tab  Esc: close"
+      subtitle={subtitle}
+      footer={footer}
       width={width}
       height={height}
     >
@@ -288,18 +361,48 @@ export function ModelModal({
       )}
 
       {tab === 'system' && (
-        <Box flexDirection="column" gap={1} width={modalInner}>
-          <Text wrap="truncate-end">System prompt for this chat (empty to clear):</Text>
-          <Box borderStyle="single" borderColor="cyan" paddingX={1} width={modalInner} height={3}>
-            <TextInput
+        <Box flexDirection="column" width={modalInner} height={systemAreaHeight} overflow="hidden">
+          <Box justifyContent="space-between" width={modalInner} height={1} flexShrink={0}>
+            <Box flexGrow={1} flexShrink={1} overflow="hidden">
+              <Text wrap="truncate-end">System prompt for this chat (empty to clear):</Text>
+            </Box>
+            <Box flexShrink={0} marginLeft={1}>
+              <Text dimColor wrap="truncate-end">
+                {systemStatus.canScrollUp ? '▲ ' : ''}
+                {systemStatus.canScrollDown ? '▼ ' : ''}
+                Ln {systemStatus.line}/{systemStatus.totalLines}
+              </Text>
+            </Box>
+          </Box>
+          <Box
+            borderStyle="single"
+            borderColor="cyan"
+            paddingX={1}
+            width={modalInner}
+            height={systemBoxHeight}
+            overflow="hidden"
+            flexShrink={0}
+          >
+            <MultilineTextInput
               value={draftSystem}
               onChange={setDraftSystem}
               onSubmit={saveAllParams}
               placeholder="You are a helpful assistant..."
               focus
-              maxWidth={Math.max(10, modalInner - 4)}
+              width={systemEditorInnerWidth}
+              height={systemEditorInnerHeight}
+              scrollRequest={systemScrollRequest}
+              clickRequest={systemClickRequest}
+              onStatusChange={handleSystemStatusChange}
             />
           </Box>
+          {showSystemActionRow && (
+            <Box gap={2} width={modalInner} height={1} flexShrink={0}>
+              <Text color="green" bold>{saveLabel}</Text>
+              <Text color="yellow">{clearLabel}</Text>
+              <Text dimColor>{cancelLabel}</Text>
+            </Box>
+          )}
         </Box>
       )}
 

@@ -101,7 +101,7 @@ export function TextInput({
       }
 
       if (!key.ctrl && !key.meta && input) {
-        const sanitized = input.replace(/\r/g, '');
+        const sanitized = input.replace(/[\r\n]+/g, ' ');
         if (!sanitized) {
           return;
         }
@@ -115,7 +115,7 @@ export function TextInput({
     { isActive: focus },
   );
 
-  const displayed = mask ? mask.repeat(value.length) : value;
+  const displayed = (mask ? mask.repeat(value.length) : value).replace(/[\r\n]/g, ' ');
 
   if (!displayed) {
     const shownPlaceholder =

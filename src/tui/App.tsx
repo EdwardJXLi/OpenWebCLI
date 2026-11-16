@@ -409,6 +409,9 @@ export function App({
           if (effectiveModelId) {
             setSelectedModelId(effectiveModelId);
           }
+          if (normalized.system !== undefined) {
+            setSystemPrompt(normalized.system);
+          }
           if (normalized.params) {
             setChatParams(normalized.params);
           }
@@ -477,9 +480,9 @@ export function App({
         if (loadedModelId) {
           setSelectedModelId(loadedModelId);
         }
-        if (normalized.system !== undefined) {
-          setSystemPrompt(normalized.system);
-        }
+        setSystemPrompt(
+          normalized.system ?? userSettings?.ui?.system ?? connection.defaultSystemPrompt ?? '',
+        );
         setChatParams(normalized.params ?? {});
         applyDefaultsForModel(
           loadedModelId,
@@ -923,6 +926,7 @@ export function App({
           case '/system':
             if (arg) {
               setSystemPrompt(arg);
+              setChatObj((prev) => ({ ...prev, system: arg }));
               flashNotice('Updated system prompt');
             } else {
               setModal({ kind: 'model', tab: 'system' });
@@ -1361,6 +1365,11 @@ export function App({
               onSaveSettings={(nextSys, nextParams) => {
                 setSystemPrompt(nextSys);
                 setChatParams(nextParams);
+                setChatObj((prev) => ({
+                  ...prev,
+                  system: nextSys || undefined,
+                  params: Object.keys(nextParams).length > 0 ? nextParams : undefined,
+                }));
                 flashNotice('Updated system prompt and parameters');
               }}
               onRefreshModels={refreshModels}
