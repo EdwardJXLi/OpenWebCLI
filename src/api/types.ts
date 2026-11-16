@@ -139,6 +139,8 @@ export interface ChatSource {
     id?: string;
     name?: string;
     url?: string;
+    type?: string;
+    file?: { id?: string };
   };
   document?: string[];
   metadata?: Array<Record<string, unknown>>;

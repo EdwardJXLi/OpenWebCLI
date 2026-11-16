@@ -7,10 +7,11 @@ import {
   getMessageToolCalls,
   getSiblingsInfo,
 } from '../../api/chatTree.js';
-import type { ChatMessageNode, ChatObject } from '../../api/types.js';
+import type { ChatMessageNode, ChatObject, ChatSource } from '../../api/types.js';
 import {
   SELECTION_CLOSE,
   SELECTION_OPEN,
+  displayWidth,
   extractLineLinkSpans,
   highlightAnsiSpan,
   isClickableUrl,
@@ -29,8 +30,53 @@ export interface RenderedLine {
   links?: MarkdownLinkSpan[];
   ansi: string;
   gutterCols?: number;
+  expandSourcesId?: string;
+  collapseSourcesId?: string;
+  openUrl?: string;
   traceKey?: string;
   traceOpen?: boolean;
+}
+
+const FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveSourceUrl(source: ChatSource | undefined, serverUrl?: string): string {
+  const inner = source?.source;
+  if (!inner) {
+    return '';
+  }
+  for (const candidate of [inner.url, inner.name, inner.id]) {
+    if (candidate && isClickableUrl(candidate)) {
+      return candidate;
+    }
+  }
+  const fileId =
+    inner.file?.id ??
+    (inner.id && FILE_ID_RE.test(inner.id) ? inner.id : undefined) ??
+    (inner.url && FILE_ID_RE.test(inner.url) ? inner.url : undefined);
+  if (fileId && serverUrl) {
+    return `${serverUrl.replace(/\/+$/, '')}/api/v1/files/${encodeURIComponent(fileId)}/content`;
+  }
+  return '';
+}
+
+function wrapLabel(text: string, maxWidth: number): string[] {
+  const width = Math.max(4, maxWidth);
+  const lines: string[] = [];
+  let current = '';
+  let currentWidth = 0;
+  for (const ch of text) {
+    const charWidth = displayWidth(ch);
+    if (current && currentWidth + charWidth > width) {
+      lines.push(current);
+      current = ch;
+      currentWidth = charWidth;
+    } else {
+      current += ch;
+      currentWidth += charWidth;
+    }
+  }
+  lines.push(current);
+  return lines;
 }
 
 export interface HoveredLink {
@@ -151,6 +197,7 @@ export interface ChatViewProps {
   originX?: number;
   originY?: number;
   mouseActive?: boolean;
+  serverUrl?: string;
   width: number;
   height: number;
   onEditUserMessage: (messageId: string, newContent: string) => void;
@@ -172,6 +219,7 @@ export function ChatView({
   originX,
   originY,
   mouseActive = true,
+  serverUrl,
   width,
   height,
   onEditUserMessage,
@@ -189,6 +237,7 @@ export function ChatView({
   const [editDraft, setEditDraft] = useState<string>('');
   const [hoveredLink, setHoveredLink] = useState<HoveredLink | null>(null);
   const [selection, setSelection] = useState<TextSelection | null>(null);
+  const [expandedSources, setExpandedSources] = useState<Set<string>>(new Set());
   const [traceOverrides, setTraceOverrides] = useState<Map<string, boolean>>(new Map());
   const lastLoadedKeyRef = useRef<string>('');
   const onOpenUrlRef = useRef(onOpenUrl);
@@ -224,6 +273,7 @@ export function ChatView({
     setScrollOffset(0);
     setSelectedMsgIdx(Math.max(0, messages.length - 1));
     setEditingId(null);
+    setExpandedSources(new Set());
     setTraceOverrides(new Map());
     lastLoadedKeyRef.current = messages.length > 0 ? chatKey : '';
   }, [chatKey]);
@@ -475,19 +525,54 @@ export function ChatView({
       }
 
       if (msg.sources && msg.sources.length > 0) {
-        const sourceParts = msg.sources.slice(0, 5).map((s) => {
+        const collapsedLimit = 5;
+        const sourceParts = msg.sources.slice(0, collapsedLimit).map((s) => {
           const label = s.source?.name ?? s.source?.url ?? s.source?.id ?? 'source';
-          const url = s.source?.url ?? '';
+          const url = resolveSourceUrl(s, serverUrl);
           return isClickableUrl(url) ? wrapOsc8(chalk.underline.blue(label), url) : chalk.blue(label);
         });
-        const sourceLineText = `${chalk.blue('  Sources: ')}${sourceParts.join(chalk.blue(' · '))}`;
-        const sourceLinks = extractLineLinkSpans(sourceLineText);
-        lines.push({
-          key: `${msg.id}:sources`,
-          msgIdx: idx,
-          links: sourceLinks.length > 0 ? sourceLinks : undefined,
-          ansi: sourceLineText,
-        });
+        const sourceBody = sourceParts.join(chalk.blue(' · '));
+        const needsExpand =
+          msg.sources.length > collapsedLimit ||
+          displayWidth(`${chalk.blue('  Sources: ')}${sourceBody}`) > innerWidth;
+        const sourceLineText = `${chalk.blue(needsExpand ? '  ▸ Sources: ' : '  Sources: ')}${sourceBody}`;
+        if (expandedSources.has(msg.id)) {
+          lines.push({
+            key: `${msg.id}:sources-header`,
+            msgIdx: idx,
+            collapseSourcesId: msg.id,
+            ansi: chalk.blue('  Sources:'),
+          });
+          msg.sources.forEach((source, sourceIdx) => {
+            const label =
+              source.source?.name ?? source.source?.url ?? source.source?.id ?? 'source';
+            const url = resolveSourceUrl(source, serverUrl);
+            wrapLabel(label, innerWidth - 4).forEach((chunk, chunkIdx) => {
+              const prefix = chunkIdx === 0 ? '  • ' : '    ';
+              const styledLabel = isClickableUrl(url)
+                ? wrapOsc8(chalk.underline.blue(chunk), url)
+                : chalk.blue(chunk);
+              const ansi = `${chalk.blue(prefix)}${styledLabel}`;
+              const links = extractLineLinkSpans(ansi);
+              lines.push({
+                key: `${msg.id}:source-${sourceIdx}-${chunkIdx}`,
+                msgIdx: idx,
+                links: links.length > 0 ? links : undefined,
+                openUrl: isClickableUrl(url) ? url : undefined,
+                ansi,
+              });
+            });
+          });
+        } else {
+          const sourceLinks = extractLineLinkSpans(sourceLineText);
+          lines.push({
+            key: `${msg.id}:sources`,
+            msgIdx: idx,
+            links: sourceLinks.length > 0 ? sourceLinks : undefined,
+            expandSourcesId: needsExpand ? msg.id : undefined,
+            ansi: sourceLineText,
+          });
+        }
       }
 
       if (msg.usage?.total_tokens) {
@@ -515,6 +600,8 @@ export function ChatView({
     innerWidth,
     contentWidth,
     isStreaming,
+    expandedSources,
+    serverUrl,
   ]);
 
   const viewportHeight = Math.max(4, height - (editingId ? 5 : 3));
@@ -634,7 +721,11 @@ export function ChatView({
         let nextHover: HoveredLink | null = null;
         if (localX >= 0 && localX < width && localY >= 1 && localY <= visLen) {
           const line = visibleLinesRef.current[localY - 1];
-          const hitLink = findClickedLink(line, localX);
+          const hitLink =
+            findClickedLink(line, localX) ??
+            (line?.openUrl
+              ? { startCol: 0, endCol: displayWidth(line.ansi), url: line.openUrl }
+              : undefined);
           if (line && hitLink) {
             nextHover = {
               lineKey: line.key,
@@ -691,6 +782,39 @@ export function ChatView({
               next.set(key, nextOpen);
               return next;
             });
+            return;
+          }
+          if (clickedLine?.collapseSourcesId) {
+            const messageId = clickedLine.collapseSourcesId;
+            setExpandedSources((prev) => {
+              if (!prev.has(messageId)) {
+                return prev;
+              }
+              const next = new Set(prev);
+              next.delete(messageId);
+              return next;
+            });
+            return;
+          }
+          if (clickedLine?.expandSourcesId) {
+            const hit = findClickedLink(clickedLine, drag.pressLocalX);
+            if (hit) {
+              onOpenUrlRef.current?.(hit.url);
+              return;
+            }
+            const messageId = clickedLine.expandSourcesId;
+            setExpandedSources((prev) => {
+              if (prev.has(messageId)) {
+                return prev;
+              }
+              const next = new Set(prev);
+              next.add(messageId);
+              return next;
+            });
+            return;
+          }
+          if (clickedLine?.openUrl) {
+            onOpenUrlRef.current?.(clickedLine.openUrl);
             return;
           }
           const hitLink = findClickedLink(clickedLine, drag.pressLocalX);
@@ -866,6 +990,20 @@ export function ChatView({
         setTraceOverrides((prev) => dropTraceOverrides(prev, 'tool:'));
         return;
       }
+      if (input === 's') {
+        if (selectedMsg?.sources && selectedMsg.sources.length > 0) {
+          setExpandedSources((prev) => {
+            const next = new Set(prev);
+            if (next.has(selectedMsg.id)) {
+              next.delete(selectedMsg.id);
+            } else {
+              next.add(selectedMsg.id);
+            }
+            return next;
+          });
+        }
+        return;
+      }
       if (!selectedMsg || isStreaming) {
         return;
       }
@@ -898,7 +1036,7 @@ export function ChatView({
   const footerText = !focused
     ? '↑/↓:scroll  Tab:focus chat'
     : footerBudget >= 70
-      ? '↑/↓:msg j/k:scroll ←/→:branch r:regen e:edit y:copy t:think d:tool'
+      ? '↑/↓:msg j/k:scroll ←/→:branch r:regen e:edit y:copy t:think d:tool s:src'
       : footerBudget >= 56
         ? '↑/↓:msg ←/→:branch r:regen e:edit y:copy t:think d:tool'
         : footerBudget >= 44

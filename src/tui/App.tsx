@@ -1654,6 +1654,7 @@ export function App({
               originX={sidebarWidth + 1}
               originY={statusHeight + 1}
               mouseActive={modal === null}
+              serverUrl={connection.url}
               width={chatWidth}
               height={bodyHeight}
               onEditUserMessage={(msgId, newContent) => {
