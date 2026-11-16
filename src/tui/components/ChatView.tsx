@@ -29,6 +29,8 @@ export interface RenderedLine {
   links?: MarkdownLinkSpan[];
   ansi: string;
   gutterCols?: number;
+  traceKey?: string;
+  traceOpen?: boolean;
 }
 
 export interface HoveredLink {
@@ -124,6 +126,20 @@ export function findClickedLink(
   return line.links.find((link) => textCol >= link.startCol && textCol < link.endCol);
 }
 
+function dropTraceOverrides(
+  overrides: Map<string, boolean>,
+  prefix: string,
+): Map<string, boolean> {
+  let next: Map<string, boolean> | null = null;
+  for (const key of overrides.keys()) {
+    if (key.startsWith(prefix)) {
+      next ??= new Map(overrides);
+      next.delete(key);
+    }
+  }
+  return next ?? overrides;
+}
+
 export interface ChatViewProps {
   chatKey: string;
   chat: ChatObject;
@@ -173,6 +189,7 @@ export function ChatView({
   const [editDraft, setEditDraft] = useState<string>('');
   const [hoveredLink, setHoveredLink] = useState<HoveredLink | null>(null);
   const [selection, setSelection] = useState<TextSelection | null>(null);
+  const [traceOverrides, setTraceOverrides] = useState<Map<string, boolean>>(new Map());
   const lastLoadedKeyRef = useRef<string>('');
   const onOpenUrlRef = useRef(onOpenUrl);
   onOpenUrlRef.current = onOpenUrl;
@@ -207,6 +224,7 @@ export function ChatView({
     setScrollOffset(0);
     setSelectedMsgIdx(Math.max(0, messages.length - 1));
     setEditingId(null);
+    setTraceOverrides(new Map());
     lastLoadedKeyRef.current = messages.length > 0 ? chatKey : '';
   }, [chatKey]);
 
@@ -317,10 +335,14 @@ export function ChatView({
       if (toolCalls.length > 0) {
         toolCalls.forEach((tc, tcIdx) => {
           const statusPart = tc.status ? chalk.dim(` (${tc.status})`) : '';
-          if (!showToolIo) {
+          const traceKey = `tool:${msg.id}:${tcIdx}`;
+          const isOpen = traceOverrides.get(traceKey) ?? showToolIo;
+          if (!isOpen) {
             lines.push({
               key: `${msg.id}:tool-${tcIdx}`,
               msgIdx: idx,
+              traceKey,
+              traceOpen: false,
               ansi: `${chalk.magenta('  ⚙ Tool: ')}${chalk.magenta.bold(tc.name)}${statusPart}`,
             });
             return;
@@ -328,6 +350,8 @@ export function ChatView({
           lines.push({
             key: `${msg.id}:tool-${tcIdx}`,
             msgIdx: idx,
+            traceKey,
+            traceOpen: true,
             ansi: `${chalk.magenta.dim('  ┌─ ')}${chalk.magenta.bold(tc.name)}${statusPart}`,
           });
           const details: Array<{ label: string; text: string }> = [];
@@ -360,6 +384,8 @@ export function ChatView({
           lines.push({
             key: `${msg.id}:tool-${tcIdx}-close`,
             msgIdx: idx,
+            traceKey,
+            traceOpen: true,
             ansi: chalk.magenta.dim('  └────────────'),
           });
         });
@@ -367,10 +393,14 @@ export function ChatView({
 
       const reasoningText = getMessageReasoning(msg);
       if (reasoningText) {
-        if (showReasoning) {
+        const traceKey = `think:${msg.id}`;
+        const isOpen = traceOverrides.get(traceKey) ?? showReasoning;
+        if (isOpen) {
           lines.push({
             key: `${msg.id}:think-open`,
             msgIdx: idx,
+            traceKey,
+            traceOpen: true,
             ansi: chalk.yellow.dim('  ┌─ thinking'),
           });
           reasoningText.split('\n').forEach((rLine, rIdx) => {
@@ -384,14 +414,18 @@ export function ChatView({
           lines.push({
             key: `${msg.id}:think-close`,
             msgIdx: idx,
+            traceKey,
+            traceOpen: true,
             ansi: chalk.yellow.dim('  └────────────'),
           });
         } else {
           lines.push({
             key: `${msg.id}:think-hidden`,
             msgIdx: idx,
+            traceKey,
+            traceOpen: false,
             ansi: chalk.yellow.dim.italic(
-              `  ◇ Thinking (${reasoningText.length} chars — press t to expand)`,
+              `  ◇ Thinking (${reasoningText.length} chars — press t or click to expand)`,
             ),
           });
         }
@@ -477,6 +511,7 @@ export function ChatView({
     chat,
     showReasoning,
     showToolIo,
+    traceOverrides,
     innerWidth,
     contentWidth,
     isStreaming,
@@ -648,6 +683,16 @@ export function ChatView({
         setSelection(null);
         if (drag.pressLocalY >= 1 && drag.pressLocalY <= visLen) {
           const clickedLine = visibleLinesRef.current[drag.pressLocalY - 1];
+          if (clickedLine?.traceKey) {
+            const key = clickedLine.traceKey;
+            const nextOpen = !(clickedLine.traceOpen ?? false);
+            setTraceOverrides((prev) => {
+              const next = new Map(prev);
+              next.set(key, nextOpen);
+              return next;
+            });
+            return;
+          }
           const hitLink = findClickedLink(clickedLine, drag.pressLocalX);
           if (hitLink) {
             onOpenUrlRef.current?.(hitLink.url);
@@ -813,10 +858,12 @@ export function ChatView({
       }
       if (input === 't') {
         setShowReasoning((v) => !v);
+        setTraceOverrides((prev) => dropTraceOverrides(prev, 'think:'));
         return;
       }
       if (input === 'd') {
         setShowToolIo((v) => !v);
+        setTraceOverrides((prev) => dropTraceOverrides(prev, 'tool:'));
         return;
       }
       if (!selectedMsg || isStreaming) {
