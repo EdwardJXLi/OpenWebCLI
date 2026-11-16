@@ -136,6 +136,25 @@ program
     }
   });
 
+program
+  .command('help [command]')
+  .description('Display help for a command')
+  .action((commandName?: string) => {
+    if (!commandName) {
+      program.outputHelp();
+      return;
+    }
+    const target = program.commands.find(
+      (cmd) => cmd.name() === commandName || cmd.aliases().includes(commandName),
+    );
+    if (!target) {
+      process.stderr.write(`error: unknown command '${commandName}'\n`);
+      process.exitCode = 1;
+      return;
+    }
+    target.outputHelp();
+  });
+
 registerAuthCommand(program);
 registerLogoutCommand(program);
 registerAskCommand(program);
