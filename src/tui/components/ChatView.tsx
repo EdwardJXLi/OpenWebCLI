@@ -9,10 +9,13 @@ import {
 } from '../../api/chatTree.js';
 import type { ChatMessageNode, ChatObject } from '../../api/types.js';
 import {
+  SELECTION_CLOSE,
+  SELECTION_OPEN,
   extractLineLinkSpans,
   highlightAnsiSpan,
   isClickableUrl,
   renderMarkdownLines,
+  slicePlainColumns,
   wrapOsc8,
   type MarkdownLinkSpan,
 } from '../utils/markdown.js';
@@ -24,8 +27,8 @@ export interface RenderedLine {
   key: string;
   msgIdx?: number;
   links?: MarkdownLinkSpan[];
-  node: React.ReactNode;
-  renderHovered?: (hovered: MarkdownLinkSpan) => React.ReactNode;
+  ansi: string;
+  gutterCols?: number;
 }
 
 export interface HoveredLink {
@@ -33,6 +36,81 @@ export interface HoveredLink {
   startCol: number;
   endCol: number;
   url: string;
+}
+
+export interface TextSelection {
+  anchorLine: number;
+  anchorCol: number;
+  focusLine: number;
+  focusCol: number;
+}
+
+export function normalizeSelection(sel: TextSelection): {
+  startLine: number;
+  startCol: number;
+  endLine: number;
+  endCol: number;
+} {
+  if (
+    sel.anchorLine < sel.focusLine ||
+    (sel.anchorLine === sel.focusLine && sel.anchorCol <= sel.focusCol)
+  ) {
+    return {
+      startLine: sel.anchorLine,
+      startCol: sel.anchorCol,
+      endLine: sel.focusLine,
+      endCol: sel.focusCol,
+    };
+  }
+  return {
+    startLine: sel.focusLine,
+    startCol: sel.focusCol,
+    endLine: sel.anchorLine,
+    endCol: sel.anchorCol,
+  };
+}
+
+export function getLineSelectionSpan(
+  selection: TextSelection,
+  lineIdx: number,
+  gutterCols = 0,
+): { startCol: number; endCol: number } | null {
+  const { startLine, startCol, endLine, endCol } = normalizeSelection(selection);
+  if (lineIdx < startLine || lineIdx > endLine) {
+    return null;
+  }
+  let lineStart = lineIdx === startLine ? startCol : 0;
+  const lineEnd = lineIdx === endLine ? endCol + 1 : Number.POSITIVE_INFINITY;
+  if (gutterCols > 0) {
+    lineStart = Math.max(gutterCols, lineStart);
+  }
+  if (lineEnd <= lineStart) {
+    return null;
+  }
+  return { startCol: lineStart, endCol: lineEnd };
+}
+
+export function extractSelectedText(
+  lines: ReadonlyArray<Pick<RenderedLine, 'ansi' | 'gutterCols'>>,
+  selection: TextSelection,
+): string {
+  const { startLine, endLine } = normalizeSelection(selection);
+  const from = Math.max(0, startLine);
+  const to = Math.min(lines.length - 1, endLine);
+  const parts: string[] = [];
+  for (let i = from; i <= to; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    const span = getLineSelectionSpan(selection, i, line.gutterCols ?? 0);
+    if (!span) {
+      continue;
+    }
+    parts.push(slicePlainColumns(line.ansi, span.startCol, span.endCol));
+  }
+  if (parts.every((p) => p.length === 0)) {
+    return '';
+  }
+  return parts.join('\n');
 }
 
 export function findClickedLink(
@@ -54,7 +132,6 @@ export interface ChatViewProps {
   focused: boolean;
   allowArrowScroll?: boolean;
   externalScroll?: { seq: number; delta: number };
-  externalClick?: { seq: number; localY: number; localX: number };
   originX?: number;
   originY?: number;
   mouseActive?: boolean;
@@ -64,6 +141,7 @@ export interface ChatViewProps {
   onRegenerateMessage: (assistantMessageId: string) => void;
   onSwitchBranch: (messageId: string, direction: 'prev' | 'next') => void;
   onCopyMessage: (content: string) => void;
+  onCopySelection?: (content: string) => void;
   onOpenUrl?: (url: string) => void;
 }
 
@@ -75,7 +153,6 @@ export function ChatView({
   focused,
   allowArrowScroll = false,
   externalScroll,
-  externalClick,
   originX,
   originY,
   mouseActive = true,
@@ -85,6 +162,7 @@ export function ChatView({
   onRegenerateMessage,
   onSwitchBranch,
   onCopyMessage,
+  onCopySelection,
   onOpenUrl,
 }: ChatViewProps): React.JSX.Element {
   const [selectedMsgIdx, setSelectedMsgIdx] = useState<number>(Math.max(0, messages.length - 1));
@@ -93,11 +171,25 @@ export function ChatView({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<string>('');
   const [hoveredLink, setHoveredLink] = useState<HoveredLink | null>(null);
+  const [selection, setSelection] = useState<TextSelection | null>(null);
   const lastLoadedKeyRef = useRef<string>('');
   const onOpenUrlRef = useRef(onOpenUrl);
   onOpenUrlRef.current = onOpenUrl;
+  const onCopySelectionRef = useRef(onCopySelection);
+  onCopySelectionRef.current = onCopySelection;
   const hoveredLinkRef = useRef<HoveredLink | null>(null);
   hoveredLinkRef.current = hoveredLink;
+  const selectionRef = useRef<TextSelection | null>(null);
+  selectionRef.current = selection;
+  const dragRef = useRef<{
+    anchorLine: number;
+    anchorCol: number;
+    focusLine: number;
+    focusCol: number;
+    dragged: boolean;
+    pressLocalX: number;
+    pressLocalY: number;
+  } | null>(null);
 
   const safeMsgIdx = Math.min(selectedMsgIdx, Math.max(0, messages.length - 1));
   const selectedMsg = messages[safeMsgIdx];
@@ -128,58 +220,19 @@ export function ChatView({
   const { renderedLines, messageRanges } = useMemo(() => {
     if (messages.length === 0) {
       const emptyLines: RenderedLine[] = [
-        { key: 'empty-0', node: <Text> </Text> },
+        { key: 'empty-0', ansi: '' },
         {
           key: 'empty-1',
-          node: (
-            <Text wrap="truncate-end">
-              {'  '}
-              <Text bold color="cyan">
-                ◆ OpenWebCLI
-              </Text>
-            </Text>
-          ),
+          ansi: `  ${chalk.bold.cyan('◆ OpenWebCLI')}`,
         },
-        { key: 'empty-2', node: <Text> </Text> },
+        { key: 'empty-2', ansi: '' },
         {
           key: 'empty-3',
-          node: (
-            <Text wrap="truncate-end">
-              {'  '}
-              <Text color="green" bold>
-                Ctrl+M
-              </Text>
-              <Text> models  </Text>
-              <Text color="cyan" bold>
-                Ctrl+K
-              </Text>
-              <Text> commands  </Text>
-              <Text color="yellow" bold>
-                Ctrl+B
-              </Text>
-              <Text> sidebar</Text>
-            </Text>
-          ),
+          ansi: `  ${chalk.green.bold('Ctrl+M')} models  ${chalk.cyan.bold('Ctrl+K')} commands  ${chalk.yellow.bold('Ctrl+B')} sidebar`,
         },
         {
           key: 'empty-4',
-          node: (
-            <Text wrap="truncate-end">
-              {'  '}
-              <Text color="magenta" bold>
-                /knowledge
-              </Text>
-              <Text> RAG  </Text>
-              <Text color="blue" bold>
-                /tools
-              </Text>
-              <Text> tools  </Text>
-              <Text color="gray" bold>
-                Tab / Shift+Tab
-              </Text>
-              <Text> focus</Text>
-            </Text>
-          ),
+          ansi: `  ${chalk.magenta.bold('/knowledge')} RAG  ${chalk.blue.bold('/tools')} tools  ${chalk.gray.bold('Tab / Shift+Tab')} focus`,
         },
       ];
       return {
@@ -204,7 +257,7 @@ export function ChatView({
         : isAssistant
           ? msg.modelName ?? msg.model ?? 'Assistant'
           : 'System';
-      const roleColor = isUser ? 'cyan' : isAssistant ? 'green' : 'yellow';
+      const roleChalk = isUser ? chalk.cyan : isAssistant ? chalk.green : chalk.yellow;
       const roleGlyph = isUser ? '●' : isAssistant ? '◆' : '◈';
       const timeLabel = msg.timestamp
         ? new Date(msg.timestamp * 1000).toLocaleTimeString([], {
@@ -223,26 +276,20 @@ export function ChatView({
       const headerPrefixLen = 2 + (roleTag.length + 2) + branchLabel.length + 2;
       const ruleWidth = Math.max(2, innerWidth - headerPrefixLen - timeWidth);
 
+      const prefixStyled = (isSelected ? chalk.yellow : roleChalk).bold(
+        isSelected ? '▶ ' : `${roleGlyph} `,
+      );
+      const tagStyled = isSelected
+        ? roleChalk.bold.inverse(` ${roleTag} `)
+        : roleChalk.bold(` ${roleTag} `);
+      const branchStyled = branchLabel ? chalk.magenta.bold(branchLabel) : '';
+      const ruleStyled = chalk.dim(` ${'─'.repeat(ruleWidth)} `);
+      const timeStyled = timeLabel ? chalk.dim(timeLabel) : '';
+
       lines.push({
         key: `${msg.id}:hdr`,
         msgIdx: idx,
-        node: (
-          <Text wrap="truncate-end">
-            <Text color={isSelected ? 'yellow' : roleColor} bold>
-              {isSelected ? '▶ ' : `${roleGlyph} `}
-            </Text>
-            <Text color={roleColor} bold inverse={isSelected}>
-              {` ${roleTag} `}
-            </Text>
-            {branchLabel && (
-              <Text color="magenta" bold>
-                {branchLabel}
-              </Text>
-            )}
-            <Text dimColor>{` ${'─'.repeat(ruleWidth)} `}</Text>
-            {timeLabel && <Text dimColor>{timeLabel}</Text>}
-          </Text>
-        ),
+        ansi: `${prefixStyled}${tagStyled}${branchStyled}${ruleStyled}${timeStyled}`,
       });
 
       if (msg.files && msg.files.length > 0) {
@@ -250,11 +297,7 @@ export function ChatView({
         lines.push({
           key: `${msg.id}:files`,
           msgIdx: idx,
-          node: (
-            <Text color="magenta" wrap="truncate-end">
-              {'  '}📎 Attached: {names}
-            </Text>
-          ),
+          ansi: chalk.magenta(`  📎 Attached: ${names}`),
         });
       }
 
@@ -264,11 +307,7 @@ export function ChatView({
           lines.push({
             key: `${msg.id}:status`,
             msgIdx: idx,
-            node: (
-              <Text color="blue" italic wrap="truncate-end">
-                {'  '}↻ {lastStatus.description}
-              </Text>
-            ),
+            ansi: chalk.blue.italic(`  ↻ ${lastStatus.description}`),
           });
         }
       }
@@ -276,15 +315,11 @@ export function ChatView({
       const toolCalls = getMessageToolCalls(msg);
       if (toolCalls.length > 0) {
         toolCalls.forEach((tc, tcIdx) => {
+          const statusPart = tc.status ? chalk.dim(` (${tc.status})`) : '';
           lines.push({
             key: `${msg.id}:tool-${tcIdx}`,
             msgIdx: idx,
-            node: (
-              <Text color="magenta" wrap="truncate-end">
-                {'  '}⚙ Tool: <Text bold>{tc.name}</Text>
-                {tc.status ? <Text dimColor>{` (${tc.status})`}</Text> : null}
-              </Text>
-            ),
+            ansi: `${chalk.magenta('  ⚙ Tool: ')}${chalk.magenta.bold(tc.name)}${statusPart}`,
           });
         });
       }
@@ -295,41 +330,27 @@ export function ChatView({
           lines.push({
             key: `${msg.id}:think-open`,
             msgIdx: idx,
-            node: (
-              <Text color="yellow" dimColor wrap="truncate-end">
-                {'  ┌─ thinking'}
-              </Text>
-            ),
+            ansi: chalk.yellow.dim('  ┌─ thinking'),
           });
           reasoningText.split('\n').forEach((rLine, rIdx) => {
             lines.push({
               key: `${msg.id}:think-${rIdx}`,
               msgIdx: idx,
-              node: (
-                <Text dimColor italic wrap="truncate-end">
-                  <Text color="yellow">{'  │ '}</Text>
-                  {rLine}
-                </Text>
-              ),
+              gutterCols: 4,
+              ansi: `${chalk.yellow.dim('  │ ')}${chalk.dim.italic(rLine)}`,
             });
           });
           lines.push({
             key: `${msg.id}:think-close`,
             msgIdx: idx,
-            node: (
-              <Text color="yellow" dimColor wrap="truncate-end">
-                {'  └────────────'}
-              </Text>
-            ),
+            ansi: chalk.yellow.dim('  └────────────'),
           });
         } else {
           lines.push({
             key: `${msg.id}:think-hidden`,
             msgIdx: idx,
-            node: (
-              <Text color="yellow" dimColor italic wrap="truncate-end">
-                {'  '}◇ Thinking ({reasoningText.length} chars — press t to expand)
-              </Text>
+            ansi: chalk.yellow.dim.italic(
+              `  ◇ Thinking (${reasoningText.length} chars — press t to expand)`,
             ),
           });
         }
@@ -347,14 +368,11 @@ export function ChatView({
         lines.push({
           key: `${msg.id}:err`,
           msgIdx: idx,
-          node: (
-            <Text color="red" bold wrap="truncate-end">
-              {'  '}✖ Error: {errorText}
-            </Text>
-          ),
+          ansi: chalk.red.bold(`  ✖ Error: ${errorText}`),
         });
       } else if (displayText) {
         const formattedLines = renderMarkdownLines(displayText, contentWidth);
+        const bodyGutter = roleChalk.dim('  │ ');
         formattedLines.forEach((mdLine, lineIdx) => {
           const shiftedLinks =
             mdLine.links.length > 0
@@ -368,36 +386,16 @@ export function ChatView({
             key: `${msg.id}:body-${lineIdx}`,
             msgIdx: idx,
             links: shiftedLinks,
-            node: (
-              <Text wrap="truncate-end">
-                <Text color={roleColor} dimColor>
-                  {'  │ '}
-                </Text>
-                {mdLine.text}
-              </Text>
-            ),
-            renderHovered:
-              shiftedLinks !== undefined
-                ? (hovered) => (
-                    <Text wrap="truncate-end">
-                      <Text color={roleColor} dimColor>
-                        {'  │ '}
-                      </Text>
-                      {highlightAnsiSpan(mdLine.text, hovered.startCol - 4, hovered.endCol - 4)}
-                    </Text>
-                  )
-                : undefined,
+            gutterCols: 4,
+            ansi: `${bodyGutter}${mdLine.text}`,
           });
         });
       } else if (isStreaming && idx === messages.length - 1) {
         lines.push({
           key: `${msg.id}:cursor`,
           msgIdx: idx,
-          node: (
-            <Text color="yellow" bold>
-              {'  │ ▌'}
-            </Text>
-          ),
+          gutterCols: 4,
+          ansi: chalk.yellow.bold('  │ ▌'),
         });
       }
 
@@ -405,27 +403,15 @@ export function ChatView({
         const sourceParts = msg.sources.slice(0, 5).map((s) => {
           const label = s.source?.name ?? s.source?.url ?? s.source?.id ?? 'source';
           const url = s.source?.url ?? '';
-          return isClickableUrl(url) ? wrapOsc8(chalk.underline.blue(label), url) : label;
+          return isClickableUrl(url) ? wrapOsc8(chalk.underline.blue(label), url) : chalk.blue(label);
         });
-        const sourceLineText = `  Sources: ${sourceParts.join(' · ')}`;
+        const sourceLineText = `${chalk.blue('  Sources: ')}${sourceParts.join(chalk.blue(' · '))}`;
         const sourceLinks = extractLineLinkSpans(sourceLineText);
         lines.push({
           key: `${msg.id}:sources`,
           msgIdx: idx,
           links: sourceLinks.length > 0 ? sourceLinks : undefined,
-          node: (
-            <Text color="blue" wrap="truncate-end">
-              {sourceLineText}
-            </Text>
-          ),
-          renderHovered:
-            sourceLinks.length > 0
-              ? (hovered) => (
-                  <Text color="blue" wrap="truncate-end">
-                    {highlightAnsiSpan(sourceLineText, hovered.startCol, hovered.endCol)}
-                  </Text>
-                )
-              : undefined,
+          ansi: sourceLineText,
         });
       }
 
@@ -433,17 +419,13 @@ export function ChatView({
         lines.push({
           key: `${msg.id}:usage`,
           msgIdx: idx,
-          node: (
-            <Text dimColor wrap="truncate-end">
-              {'  '}tokens: {msg.usage.total_tokens}
-            </Text>
-          ),
+          ansi: chalk.dim(`  tokens: ${msg.usage.total_tokens}`),
         });
       }
 
       const end = lines.length - 1;
       ranges.push({ start, end });
-      lines.push({ key: `${msg.id}:gap`, msgIdx: idx, node: <Text> </Text> });
+      lines.push({ key: `${msg.id}:gap`, msgIdx: idx, ansi: '' });
     });
 
     return { renderedLines: lines, messageRanges: ranges };
@@ -465,41 +447,155 @@ export function ChatView({
   const visibleLines = renderedLines.slice(startLine, startLine + viewportHeight);
   const visibleLinesRef = useRef(visibleLines);
   visibleLinesRef.current = visibleLines;
+  const renderedLinesRef = useRef(renderedLines);
+  renderedLinesRef.current = renderedLines;
+  const startLineRef = useRef(startLine);
+  startLineRef.current = startLine;
+  const innerWidthRef = useRef(innerWidth);
+  innerWidthRef.current = innerWidth;
+  const clampedOffsetRef = useRef(clampedOffset);
+  clampedOffsetRef.current = clampedOffset;
 
   useEffect(() => {
     setHoveredLink(null);
+    setSelection(null);
+    dragRef.current = null;
   }, [chatKey, clampedOffset, mouseActive]);
 
   useMouse(
     (evt) => {
-      if (evt.action !== 'motion' || originX === undefined || originY === undefined) {
+      if (originX === undefined || originY === undefined) {
         return;
       }
       const localX = evt.x - originX;
       const localY = evt.y - originY;
-      let nextHover: HoveredLink | null = null;
-      if (localX >= 0 && localX < width && localY >= 1 && localY <= visibleLinesRef.current.length) {
-        const line = visibleLinesRef.current[localY - 1];
-        const hitLink = findClickedLink(line, localX);
-        if (line && hitLink) {
-          nextHover = {
-            lineKey: line.key,
-            startCol: hitLink.startCol,
-            endCol: hitLink.endCol,
-            url: hitLink.url,
-          };
+      const visLen = visibleLinesRef.current.length;
+
+      const clampToCell = (lx: number, ly: number) => {
+        const clampedVisIdx =
+          visLen > 0 ? Math.max(0, Math.min(visLen - 1, ly - 1)) : 0;
+        const absLine = startLineRef.current + clampedVisIdx;
+        const textCol = Math.max(0, Math.min(Math.max(0, innerWidthRef.current - 1), lx - 2));
+        return { absLine, textCol };
+      };
+
+      if (evt.action === 'press' && evt.button === 0) {
+        if (localX < 0 || localX >= width || localY < 0 || localY >= height) {
+          return;
         }
-      }
-      const prev = hoveredLinkRef.current;
-      if (
-        prev?.lineKey === nextHover?.lineKey &&
-        prev?.startCol === nextHover?.startCol &&
-        prev?.endCol === nextHover?.endCol &&
-        prev?.url === nextHover?.url
-      ) {
+        if (localY === height - 2 && clampedOffsetRef.current > 0 && localX >= width - 10) {
+          setScrollOffset(0);
+          dragRef.current = null;
+          setSelection(null);
+          return;
+        }
+        if (localY >= 1 && localY <= visLen) {
+          const clickedLine = visibleLinesRef.current[localY - 1];
+          if (clickedLine?.msgIdx !== undefined) {
+            setSelectedMsgIdx(clickedLine.msgIdx);
+          }
+        }
+        if (visLen > 0) {
+          const { absLine, textCol } = clampToCell(localX, localY);
+          dragRef.current = {
+            anchorLine: absLine,
+            anchorCol: textCol,
+            focusLine: absLine,
+            focusCol: textCol,
+            dragged: false,
+            pressLocalX: localX,
+            pressLocalY: localY,
+          };
+          if (selectionRef.current !== null) {
+            setSelection(null);
+          }
+        }
         return;
       }
-      setHoveredLink(nextHover);
+
+      if (evt.action === 'motion') {
+        const drag = dragRef.current;
+        if (drag !== null) {
+          const { absLine, textCol } = clampToCell(localX, localY);
+          if (absLine !== drag.focusLine || textCol !== drag.focusCol) {
+            drag.focusLine = absLine;
+            drag.focusCol = textCol;
+            if (absLine !== drag.anchorLine || textCol !== drag.anchorCol) {
+              drag.dragged = true;
+            }
+            if (drag.dragged) {
+              if (hoveredLinkRef.current !== null) {
+                setHoveredLink(null);
+              }
+              setSelection({
+                anchorLine: drag.anchorLine,
+                anchorCol: drag.anchorCol,
+                focusLine: absLine,
+                focusCol: textCol,
+              });
+            }
+          }
+          return;
+        }
+
+        let nextHover: HoveredLink | null = null;
+        if (localX >= 0 && localX < width && localY >= 1 && localY <= visLen) {
+          const line = visibleLinesRef.current[localY - 1];
+          const hitLink = findClickedLink(line, localX);
+          if (line && hitLink) {
+            nextHover = {
+              lineKey: line.key,
+              startCol: hitLink.startCol,
+              endCol: hitLink.endCol,
+              url: hitLink.url,
+            };
+          }
+        }
+        const prev = hoveredLinkRef.current;
+        if (
+          prev?.lineKey === nextHover?.lineKey &&
+          prev?.startCol === nextHover?.startCol &&
+          prev?.endCol === nextHover?.endCol &&
+          prev?.url === nextHover?.url
+        ) {
+          return;
+        }
+        setHoveredLink(nextHover);
+        return;
+      }
+
+      if (evt.action === 'release' && evt.button === 0) {
+        const drag = dragRef.current;
+        if (drag === null) {
+          return;
+        }
+        dragRef.current = null;
+
+        if (drag.dragged) {
+          const { absLine, textCol } = clampToCell(localX, localY);
+          const finalSel: TextSelection = {
+            anchorLine: drag.anchorLine,
+            anchorCol: drag.anchorCol,
+            focusLine: absLine,
+            focusCol: textCol,
+          };
+          setSelection(null);
+          const text = extractSelectedText(renderedLinesRef.current, finalSel);
+          if (text.length > 0) {
+            onCopySelectionRef.current?.(text);
+          }
+          return;
+        }
+
+        setSelection(null);
+        if (drag.pressLocalY >= 1 && drag.pressLocalY <= visLen) {
+          const clickedLine = visibleLinesRef.current[drag.pressLocalY - 1];
+          const hitLink = findClickedLink(clickedLine, drag.pressLocalX);
+          if (hitLink) {
+            onOpenUrlRef.current?.(hitLink.url);
+          }
+        }
+      }
     },
     { isActive: mouseActive && originX !== undefined && originY !== undefined },
   );
@@ -574,28 +670,15 @@ export function ChatView({
     scrollBy(externalScroll.delta);
   }, [externalScroll]);
 
-  useEffect(() => {
-    if (!externalClick || externalClick.seq === 0) return;
-    if (externalClick.localY === height - 2 && clampedOffset > 0 && externalClick.localX >= width - 10) {
-      setScrollOffset(0);
-      return;
-    }
-    const lineIdx = externalClick.localY - 1;
-    if (lineIdx >= 0 && lineIdx < visibleLines.length) {
-      const clickedLine = visibleLines[lineIdx];
-      if (clickedLine?.msgIdx !== undefined) {
-        setSelectedMsgIdx(clickedLine.msgIdx);
-      }
-      const hitLink = findClickedLink(clickedLine, externalClick.localX);
-      if (hitLink) {
-        onOpenUrlRef.current?.(hitLink.url);
-      }
-    }
-  }, [externalClick]);
-
   useInput(
     (input, key) => {
       if (isSgrMouseInput(input)) {
+        return;
+      }
+
+      if (key.escape && selectionRef.current !== null) {
+        dragRef.current = null;
+        setSelection(null);
         return;
       }
 
@@ -723,11 +806,30 @@ export function ChatView({
       paddingX={1}
     >
       <Box flexDirection="column" flexGrow={1} height={viewportHeight}>
-        {visibleLines.map((line) => {
-          const isHovered = hoveredLink !== null && hoveredLink.lineKey === line.key;
+        {visibleLines.map((line, visIdx) => {
+          let displayAnsi = line.ansi;
+          if (hoveredLink !== null && hoveredLink.lineKey === line.key) {
+            displayAnsi = highlightAnsiSpan(displayAnsi, hoveredLink.startCol, hoveredLink.endCol);
+          }
+          if (selection !== null) {
+            const selSpan = getLineSelectionSpan(
+              selection,
+              startLine + visIdx,
+              line.gutterCols ?? 0,
+            );
+            if (selSpan) {
+              displayAnsi = highlightAnsiSpan(
+                displayAnsi,
+                selSpan.startCol,
+                selSpan.endCol,
+                SELECTION_OPEN,
+                SELECTION_CLOSE,
+              );
+            }
+          }
           return (
             <Box key={line.key} width={innerWidth} height={1}>
-              {isHovered && line.renderHovered ? line.renderHovered(hoveredLink) : line.node}
+              <Text wrap="truncate-end">{displayAnsi || ' '}</Text>
             </Box>
           );
         })}

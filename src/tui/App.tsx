@@ -162,11 +162,6 @@ export function App({
     seq: 0,
     delta: 0,
   });
-  const [chatClickRequest, setChatClickRequest] = useState<{
-    seq: number;
-    localY: number;
-    localX: number;
-  }>({ seq: 0, localY: 0, localX: 0 });
   const [sidebarMouseRequest, setSidebarMouseRequest] = useState<{
     seq: number;
     action: 'wheel_up' | 'wheel_down' | 'click';
@@ -1161,11 +1156,6 @@ export function App({
             }));
           } else {
             setFocus('chat');
-            setChatClickRequest((prev) => ({
-              seq: prev.seq + 1,
-              localY: mouseEvt.y - bodyStartY,
-              localX: mouseEvt.x - sidebarWidth - 1,
-            }));
           }
         } else if (mouseEvt.y > bodyEndY && mouseEvt.y <= bodyEndY + composerHeight) {
           setFocus('composer');
@@ -1633,7 +1623,6 @@ export function App({
               focused={focus === 'chat'}
               allowArrowScroll={focus === 'composer' && modal === null}
               externalScroll={chatScrollRequest}
-              externalClick={chatClickRequest}
               originX={sidebarWidth + 1}
               originY={statusHeight + 1}
               mouseActive={modal === null}
@@ -1673,6 +1662,11 @@ export function App({
               onCopyMessage={(content) => {
                 void copyToClipboard(content).then((ok) => {
                   flashNotice(ok ? 'Copied message to clipboard' : 'Clipboard copy unavailable');
+                });
+              }}
+              onCopySelection={(content) => {
+                void copyToClipboard(content).then((ok) => {
+                  flashNotice(ok ? 'Copied selection to clipboard' : 'Clipboard copy unavailable');
                 });
               }}
               onOpenUrl={(url) => {

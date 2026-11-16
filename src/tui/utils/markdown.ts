@@ -140,6 +140,39 @@ export function extractLineLinkSpans(line: string): MarkdownLinkSpan[] {
 
 export const LINK_HOVER_OPEN = '\x1b[7m';
 export const LINK_HOVER_CLOSE = '\x1b[27m';
+export const SELECTION_OPEN = '\x1b[7m';
+export const SELECTION_CLOSE = '\x1b[27m';
+
+export function slicePlainColumns(line: string, startCol: number, endCol: number): string {
+  if (!line || endCol <= startCol) {
+    return '';
+  }
+  const plain = line.replace(SGR_OR_OSC_RE, '');
+  let col = 0;
+  let out = '';
+  let lastIncluded = false;
+  for (const ch of plain) {
+    const cp = ch.codePointAt(0);
+    const w = cp !== undefined ? charWidth(cp) : 1;
+    if (w === 0) {
+      if (lastIncluded) {
+        out += ch;
+      }
+      continue;
+    }
+    if (col >= endCol) {
+      break;
+    }
+    if (col + w > startCol) {
+      out += ch;
+      lastIncluded = true;
+    } else {
+      lastIncluded = false;
+    }
+    col += w;
+  }
+  return out;
+}
 
 export function highlightAnsiSpan(
   line: string,

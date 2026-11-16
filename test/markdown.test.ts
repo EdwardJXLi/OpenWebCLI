@@ -1,12 +1,20 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SELECTION_CLOSE,
+  SELECTION_OPEN,
   highlightAnsiSpan,
   isClickableUrl,
   renderMarkdown,
   renderMarkdownLines,
+  slicePlainColumns,
 } from '../src/tui/utils/markdown.js';
-import { findClickedLink } from '../src/tui/components/ChatView.js';
+import {
+  extractSelectedText,
+  findClickedLink,
+  getLineSelectionSpan,
+  normalizeSelection,
+} from '../src/tui/components/ChatView.js';
 
 describe('markdown renderer', () => {
   it('renders headings, lists, and code blocks cleanly', () => {
@@ -119,5 +127,62 @@ describe('markdown renderer', () => {
     // Stripping ANSI/OSC 8 leaves exact original visible text
     const stripped = highlighted.replace(/\x1b\[[0-9;]*m|\x1b\]8;;[^\x07]*\x07/g, '');
     assert.equal(stripped, 'Visit Docs (https://example.com) now');
+  });
+
+  it('slices plain columns and extracts multiline chat selections without UI gutters', () => {
+    const body1 = renderMarkdownLines('Hello [Docs](https://example.com) world', 80)[0]!;
+    const body2 = renderMarkdownLines('Second line', 80)[0]!;
+    const lines = [
+      { ansi: `  │ ${body1.text}`, gutterCols: 4 },
+      { ansi: '', gutterCols: 0 },
+      { ansi: `  │ ${body2.text}`, gutterCols: 4 },
+    ];
+
+    // Single-line slice across OSC 8 link
+    assert.equal(slicePlainColumns(lines[0]!.ansi, 4, 14), 'Hello Docs');
+
+    // Selection inverse highlight preserves OSC 8 and resets cleanly
+    const selStyled = highlightAnsiSpan(lines[0]!.ansi, 4, 14, SELECTION_OPEN, SELECTION_CLOSE);
+    assert.ok(selStyled.includes(SELECTION_OPEN));
+    assert.ok(selStyled.includes(SELECTION_CLOSE));
+
+    // Multiline selection skips the 4-col '  │ ' gutter and keeps blank gap lines
+    const forward = extractSelectedText(lines, {
+      anchorLine: 0,
+      anchorCol: 10, // 'Docs' starts at col 4 + 6 = 10
+      focusLine: 2,
+      focusCol: 9, // 'Second' ends at col 4 + 5 = 9 (inclusive)
+    });
+    assert.equal(forward, 'Docs (https://example.com) world\n\nSecond');
+
+    // Reversed drag (bottom-to-top, right-to-left) yields identical text
+    const reversed = extractSelectedText(lines, {
+      anchorLine: 2,
+      anchorCol: 9,
+      focusLine: 0,
+      focusCol: 10,
+    });
+    assert.equal(reversed, forward);
+
+    // Dragging solely inside the '  │ ' gutter selects nothing
+    assert.equal(
+      extractSelectedText(lines, {
+        anchorLine: 0,
+        anchorCol: 0,
+        focusLine: 0,
+        focusCol: 2,
+      }),
+      '',
+    );
+
+    // Verify helper normalization and span calculation
+    assert.deepEqual(
+      normalizeSelection({ anchorLine: 3, anchorCol: 5, focusLine: 1, focusCol: 2 }),
+      { startLine: 1, startCol: 2, endLine: 3, endCol: 5 },
+    );
+    assert.deepEqual(
+      getLineSelectionSpan({ anchorLine: 0, anchorCol: 1, focusLine: 2, focusCol: 7 }, 1, 4),
+      { startCol: 4, endCol: Number.POSITIVE_INFINITY },
+    );
   });
 });
