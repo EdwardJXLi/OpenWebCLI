@@ -1130,21 +1130,28 @@ export function App({
           const modelLabel = selectedModelId ?? '(no model)';
           const modelStart = 13;
           const modelEnd = modelStart + modelLabel.length;
+          const badgeWidth =
+            (features.web_search ? 6 : 0) +
+            (features.code_interpreter ? 7 : 0) +
+            (features.image_generation ? 6 : 0) +
+            (features.memory ? 6 : 0) +
+            (selectedToolIds.length > 0 ? `Tools:${selectedToolIds.length}`.length + 3 : 0) +
+            (attachments.length > 0 ? `RAG:${attachments.length}`.length + 3 : 0);
+          const accountText = `${user?.name ? `${user.name}@` : ''}${connection.profileName} (${connection.url.replace(/^https?:\/\//, '')})`;
+          const contentStartX =
+            rightStartX + Math.max(0, rightBudget - badgeWidth - accountText.length);
+          const accountStartX = contentStartX + badgeWidth;
+          const onWebBadge =
+            features.web_search &&
+            mouseEvt.x >= contentStartX &&
+            mouseEvt.x < contentStartX + 6;
 
           if (mouseEvt.x >= modelStart && mouseEvt.x <= modelEnd) {
             setModal({ kind: 'model', tab: 'models' });
           } else if (mouseEvt.x >= rightStartX) {
-            const hasBadges =
-              Boolean(
-                features.web_search ||
-                  features.code_interpreter ||
-                  features.image_generation ||
-                  features.memory,
-              ) ||
-              selectedToolIds.length > 0 ||
-              attachments.length > 0;
-            const badgeSplitX = rightStartX + Math.floor(rightBudget * 0.45);
-            if (hasBadges && mouseEvt.x < badgeSplitX) {
+            if (onWebBadge || mouseEvt.x >= accountStartX) {
+              setModal({ kind: 'auth' });
+            } else if (badgeWidth > 0) {
               setModal(
                 attachments.length > 0
                   ? { kind: 'rag', tab: 'knowledge' }
@@ -1193,6 +1200,9 @@ export function App({
     features,
     selectedToolIds.length,
     attachments.length,
+    user?.name,
+    connection.profileName,
+    connection.url,
   ]);
 
   useInput((input, key) => {
