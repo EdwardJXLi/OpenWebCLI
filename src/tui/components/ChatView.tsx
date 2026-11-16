@@ -168,6 +168,7 @@ export function ChatView({
   const [selectedMsgIdx, setSelectedMsgIdx] = useState<number>(Math.max(0, messages.length - 1));
   const [scrollOffset, setScrollOffset] = useState<number>(0);
   const [showReasoning, setShowReasoning] = useState<boolean>(false);
+  const [showToolIo, setShowToolIo] = useState<boolean>(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<string>('');
   const [hoveredLink, setHoveredLink] = useState<HoveredLink | null>(null);
@@ -316,10 +317,50 @@ export function ChatView({
       if (toolCalls.length > 0) {
         toolCalls.forEach((tc, tcIdx) => {
           const statusPart = tc.status ? chalk.dim(` (${tc.status})`) : '';
+          if (!showToolIo) {
+            lines.push({
+              key: `${msg.id}:tool-${tcIdx}`,
+              msgIdx: idx,
+              ansi: `${chalk.magenta('  ⚙ Tool: ')}${chalk.magenta.bold(tc.name)}${statusPart}`,
+            });
+            return;
+          }
           lines.push({
             key: `${msg.id}:tool-${tcIdx}`,
             msgIdx: idx,
-            ansi: `${chalk.magenta('  ⚙ Tool: ')}${chalk.magenta.bold(tc.name)}${statusPart}`,
+            ansi: `${chalk.magenta.dim('  ┌─ ')}${chalk.magenta.bold(tc.name)}${statusPart}`,
+          });
+          const details: Array<{ label: string; text: string }> = [];
+          if (tc.input !== undefined) details.push({ label: 'input', text: tc.input });
+          if (tc.output !== undefined) details.push({ label: 'output', text: tc.output });
+          if (details.length === 0) {
+            lines.push({
+              key: `${msg.id}:tool-${tcIdx}-empty`,
+              msgIdx: idx,
+              gutterCols: 4,
+              ansi: chalk.magenta.dim('  │ (no input or output)'),
+            });
+          }
+          details.forEach((detail) => {
+            const continuation = chalk.magenta.dim(
+              `  │ ${' '.repeat(detail.label.length + 1)}`,
+            );
+            detail.text.split('\n').forEach((detailLine, lineIdx) => {
+              lines.push({
+                key: `${msg.id}:tool-${tcIdx}-${detail.label}-${lineIdx}`,
+                msgIdx: idx,
+                gutterCols: 4,
+                ansi:
+                  lineIdx === 0
+                    ? `${chalk.magenta.dim('  │ ')}${chalk.magenta(detail.label)} ${detailLine}`
+                    : `${continuation}${detailLine}`,
+              });
+            });
+          });
+          lines.push({
+            key: `${msg.id}:tool-${tcIdx}-close`,
+            msgIdx: idx,
+            ansi: chalk.magenta.dim('  └────────────'),
           });
         });
       }
@@ -435,6 +476,7 @@ export function ChatView({
     safeMsgIdx,
     chat,
     showReasoning,
+    showToolIo,
     innerWidth,
     contentWidth,
     isStreaming,
@@ -773,6 +815,10 @@ export function ChatView({
         setShowReasoning((v) => !v);
         return;
       }
+      if (input === 'd') {
+        setShowToolIo((v) => !v);
+        return;
+      }
       if (!selectedMsg || isStreaming) {
         return;
       }
@@ -805,11 +851,11 @@ export function ChatView({
   const footerText = !focused
     ? '↑/↓:scroll  Tab:focus chat'
     : footerBudget >= 70
-      ? '↑/↓:msg  j/k:scroll  ←/→:branch  r:regen  e:edit  y:copy  t:think'
+      ? '↑/↓:msg j/k:scroll ←/→:branch r:regen e:edit y:copy t:think d:tool'
       : footerBudget >= 56
-        ? '↑/↓:msg ←/→:branch r:regen e:edit y:copy t:think'
-        : footerBudget >= 38
-          ? '↑/↓:msg ←/→:ver r:regen e:edit y:copy'
+        ? '↑/↓:msg ←/→:branch r:regen e:edit y:copy t:think d:tool'
+        : footerBudget >= 44
+          ? '↑/↓:msg ←/→:ver r:regen e:edit y:copy d:tool'
           : '↑/↓:msg ←/→ r:regen e:edit';
 
   return (

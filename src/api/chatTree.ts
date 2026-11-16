@@ -472,6 +472,44 @@ export function getMessageReasoning(
 export interface ToolCallDisplay {
   name: string;
   status?: string;
+  input?: string;
+  output?: string;
+}
+
+function toolValueText(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    if (value.trim().length === 0) return undefined;
+    const trimmed = value.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return JSON.stringify(JSON.parse(trimmed), null, 2);
+      } catch {
+        return value;
+      }
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const text = value
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object') {
+          const record = part as Record<string, unknown>;
+          if (typeof record.logs === 'string') return record.logs;
+          if (typeof record.text === 'string') return record.text;
+        }
+        return '';
+      })
+      .filter((part) => part.length > 0)
+      .join('\n');
+    if (text) return toolValueText(text);
+  }
+  if (value === undefined || value === null) return undefined;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
 }
 
 export function getMessageToolCalls(
@@ -479,24 +517,37 @@ export function getMessageToolCalls(
 ): ToolCallDisplay[] {
   if (!Array.isArray(node.output)) return [];
   const outputsByCallId = new Map<string, string>();
+  const completedCallIds = new Set<string>();
   for (const item of node.output) {
     if (item?.type === 'function_call_output' && item.call_id) {
-      outputsByCallId.set(item.call_id, partsToText(item.output));
+      completedCallIds.add(item.call_id);
+      const text = toolValueText(item.output);
+      if (text !== undefined) {
+        outputsByCallId.set(item.call_id, text);
+      }
     }
   }
   const calls: ToolCallDisplay[] = [];
   for (const item of node.output) {
     if (!item) continue;
     if (item.type === 'function_call') {
-      const done = item.call_id ? outputsByCallId.has(item.call_id) : item.status === 'completed';
+      const output = item.call_id ? outputsByCallId.get(item.call_id) : undefined;
+      const done = item.call_id ? completedCallIds.has(item.call_id) : item.status === 'completed';
+      const input = toolValueText(item.arguments);
       calls.push({
         name: item.display_label ?? item.name ?? 'tool',
         status: done ? 'completed' : item.status ?? 'running',
+        ...(input !== undefined ? { input } : {}),
+        ...(output !== undefined ? { output } : {}),
       });
     } else if (item.type === 'code_interpreter_call') {
+      const input = toolValueText(item.code);
+      const output = toolValueText(item.outputs);
       calls.push({
         name: 'code_interpreter',
         status: item.status ?? 'completed',
+        ...(input !== undefined ? { input } : {}),
+        ...(output !== undefined ? { output } : {}),
       });
     }
   }

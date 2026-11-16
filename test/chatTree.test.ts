@@ -82,14 +82,39 @@ describe('chatTree helpers', () => {
       timestamp: 1,
       output: [
         { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Checking tool' }] },
-        { type: 'function_call', call_id: 'c1', name: 'search_web', status: 'completed' },
+        {
+          type: 'function_call',
+          call_id: 'c1',
+          name: 'search_web',
+          status: 'completed',
+          arguments: { query: 'weather' },
+        },
         { type: 'function_call_output', call_id: 'c1', output: [{ type: 'input_text', text: 'ok' }] },
+        {
+          type: 'function_call',
+          call_id: 'c2',
+          name: 'search_web',
+          status: 'pending',
+          arguments: '{"query":"news"}',
+        },
         { type: 'message', content: [{ type: 'output_text', text: 'Final answer' }] },
       ],
     };
 
     assert.equal(getMessageText(node), 'Final answer');
     assert.equal(getMessageReasoning(node), 'Checking tool');
-    assert.deepEqual(getMessageToolCalls(node), [{ name: 'search_web', status: 'completed' }]);
+    assert.deepEqual(getMessageToolCalls(node), [
+      {
+        name: 'search_web',
+        status: 'completed',
+        input: '{\n  "query": "weather"\n}',
+        output: 'ok',
+      },
+      {
+        name: 'search_web',
+        status: 'pending',
+        input: '{\n  "query": "news"\n}',
+      },
+    ]);
   });
 });
