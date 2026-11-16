@@ -1,10 +1,250 @@
 import chalk from 'chalk';
 import { marked, type Token, type Tokens } from 'marked';
 
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
+const SGR_OR_OSC_RE = /\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const OSC8_TOKEN_RE = /\x1b\]8;;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+const BARE_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/g;
+
+export interface MarkdownLinkSpan {
+  startCol: number;
+  endCol: number;
+  url: string;
+}
+
+export interface RenderedMarkdownLine {
+  text: string;
+  links: MarkdownLinkSpan[];
+}
+
+export function isClickableUrl(raw: string): boolean {
+  if (!raw || /[\x00-\x1f\x7f]/.test(raw)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'mailto:'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function wrapOsc8(text: string, url: string): string {
+  if (!isClickableUrl(url) || !text) {
+    return text;
+  }
+  return `\x1b]8;;${url}\x07${text}\x1b]8;;\x07`;
+}
+
+function charWidth(cp: number): number {
+  if (cp === 0 || cp < 32 || (cp >= 0x7f && cp < 0xa0)) {
+    return 0;
+  }
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f)
+  ) {
+    return 0;
+  }
+  if (
+    cp >= 0x1100 &&
+    (cp <= 0x115f ||
+      cp === 0x2329 ||
+      cp === 0x232a ||
+      (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe19) ||
+      (cp >= 0xfe30 && cp <= 0xfe6f) ||
+      (cp >= 0xff00 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) ||
+      (cp >= 0x1f300 && cp <= 0x1fbff) ||
+      (cp >= 0x20000 && cp <= 0x3fffd))
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+export function displayWidth(str: string): number {
+  const plain = str.replace(SGR_OR_OSC_RE, '');
+  let width = 0;
+  for (const ch of plain) {
+    const cp = ch.codePointAt(0);
+    if (cp !== undefined) {
+      width += charWidth(cp);
+    }
+  }
+  return width;
+}
 
 function visibleLength(str: string): number {
-  return str.replace(ANSI_RE, '').length;
+  return displayWidth(str);
+}
+
+function balanceOsc8Lines(lines: string[]): string[] {
+  let activeUrl = '';
+  return lines.map((line) => {
+    let out = activeUrl ? `\x1b]8;;${activeUrl}\x07${line}` : line;
+    OSC8_TOKEN_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = OSC8_TOKEN_RE.exec(line)) !== null) {
+      activeUrl = match[1] ?? '';
+    }
+    if (activeUrl) {
+      out += '\x1b]8;;\x07';
+    }
+    return out;
+  });
+}
+
+export function extractLineLinkSpans(line: string): MarkdownLinkSpan[] {
+  const spans: MarkdownLinkSpan[] = [];
+  const tokenRe = /\x1b\[[0-9;]*m|\x1b\]8;;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+  let lastIndex = 0;
+  let col = 0;
+  let activeUrl = '';
+  let activeStartCol = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      col += displayWidth(line.slice(lastIndex, match.index));
+    }
+    if (match[1] !== undefined) {
+      const nextUrl = match[1];
+      if (activeUrl && col > activeStartCol) {
+        spans.push({ startCol: activeStartCol, endCol: col, url: activeUrl });
+      }
+      activeUrl = nextUrl;
+      activeStartCol = col;
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+
+  if (lastIndex < line.length) {
+    col += displayWidth(line.slice(lastIndex));
+  }
+  if (activeUrl && col > activeStartCol) {
+    spans.push({ startCol: activeStartCol, endCol: col, url: activeUrl });
+  }
+
+  return spans;
+}
+
+export const LINK_HOVER_OPEN = '\x1b[7m';
+export const LINK_HOVER_CLOSE = '\x1b[27m';
+
+export function highlightAnsiSpan(
+  line: string,
+  startCol: number,
+  endCol: number,
+  openSeq = LINK_HOVER_OPEN,
+  closeSeq = LINK_HOVER_CLOSE,
+): string {
+  if (!line || endCol <= startCol) {
+    return line;
+  }
+
+  const tokenRe = /\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+  let lastIndex = 0;
+  let col = 0;
+  let out = '';
+  let inHighlight = false;
+
+  const emitPlain = (segment: string) => {
+    for (const ch of segment) {
+      const cp = ch.codePointAt(0);
+      const w = cp !== undefined ? charWidth(cp) : 1;
+      if (w > 0) {
+        if (!inHighlight && col + w > startCol && col < endCol) {
+          out += openSeq;
+          inHighlight = true;
+        } else if (inHighlight && col >= endCol) {
+          out += closeSeq;
+          inHighlight = false;
+        }
+      }
+      out += ch;
+      col += w;
+    }
+  };
+
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      emitPlain(line.slice(lastIndex, match.index));
+    }
+    if (inHighlight && col >= endCol) {
+      out += closeSeq;
+      inHighlight = false;
+    }
+    const seq = match[0];
+    out += seq;
+    if (inHighlight && seq.startsWith('\x1b[')) {
+      const params = seq.slice(2, -1).split(';');
+      if (
+        seq === '\x1b[m' ||
+        params.includes('0') ||
+        (closeSeq === '\x1b[49m' && params.includes('49')) ||
+        (closeSeq === '\x1b[27m' && params.includes('27'))
+      ) {
+        out += openSeq;
+      }
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+
+  if (lastIndex < line.length) {
+    emitPlain(line.slice(lastIndex));
+  }
+  if (inHighlight) {
+    out += closeSeq;
+  }
+
+  return out;
+}
+
+function trimTrailingUrlPunctuation(rawUrl: string): { url: string; trailing: string } {
+  let url = rawUrl;
+  let trailing = '';
+  while (url.length > 0 && /[.,;:!?]$/.test(url)) {
+    trailing = url.slice(-1) + trailing;
+    url = url.slice(0, -1);
+  }
+  return { url, trailing };
+}
+
+function linkifyCodeLine(line: string): string {
+  BARE_URL_RE.lastIndex = 0;
+  let lastIndex = 0;
+  let out = '';
+  let match: RegExpExecArray | null;
+  while ((match = BARE_URL_RE.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      out += chalk.green(line.slice(lastIndex, match.index));
+    }
+    const { url, trailing } = trimTrailingUrlPunctuation(match[0]);
+    if (isClickableUrl(url)) {
+      out += wrapOsc8(chalk.green.underline(url), url);
+    } else {
+      out += chalk.green(url);
+    }
+    if (trailing) {
+      out += chalk.green(trailing);
+    }
+    lastIndex = BARE_URL_RE.lastIndex;
+  }
+  if (lastIndex < line.length) {
+    out += chalk.green(line.slice(lastIndex));
+  }
+  return out || chalk.green(line);
 }
 
 function wrapLine(text: string, maxWidth: number): string[] {
@@ -34,7 +274,8 @@ function wrapLine(text: string, maxWidth: number): string[] {
           out.push(current.trimEnd());
           current = '';
         }
-        if (visibleLength(part) > maxWidth && !ANSI_RE.test(part)) {
+        SGR_OR_OSC_RE.lastIndex = 0;
+        if (visibleLength(part) > maxWidth && !SGR_OR_OSC_RE.test(part)) {
           let rest = part;
           while (rest.length > maxWidth) {
             out.push(rest.slice(0, maxWidth));
@@ -50,7 +291,7 @@ function wrapLine(text: string, maxWidth: number): string[] {
       out.push(current);
     }
   }
-  return out;
+  return balanceOsc8Lines(out);
 }
 
 function renderInlineTokens(tokens: Token[] | undefined): string {
@@ -71,18 +312,25 @@ function renderInlineTokens(tokens: Token[] | undefined): string {
           return chalk.italic(renderInlineTokens((token as Tokens.Em).tokens));
         case 'del':
           return chalk.strikethrough(renderInlineTokens((token as Tokens.Del).tokens));
-        case 'codespan':
-          return chalk.cyan(`\`${(token as Tokens.Codespan).text}\``);
+        case 'codespan': {
+          const codeText = (token as Tokens.Codespan).text;
+          if (isClickableUrl(codeText)) {
+            return wrapOsc8(chalk.cyan.underline(`\`${codeText}\``), codeText);
+          }
+          return chalk.cyan(`\`${codeText}\``);
+        }
         case 'link': {
           const l = token as Tokens.Link;
           const label = renderInlineTokens(l.tokens) || l.href;
-          return l.href && label !== l.href
-            ? `${chalk.underline.blue(label)} ${chalk.dim(`(${l.href})`)}`
-            : chalk.underline.blue(label);
+          if (l.href && label !== l.href) {
+            return `${wrapOsc8(chalk.underline.blue(label), l.href)} ${wrapOsc8(chalk.dim(`(${l.href})`), l.href)}`;
+          }
+          return wrapOsc8(chalk.underline.blue(label), l.href);
         }
         case 'image': {
           const img = token as Tokens.Image;
-          return chalk.dim(`[image: ${img.text || img.href}]`);
+          const text = chalk.dim(`[image: ${img.text || img.href}]`);
+          return img.href ? wrapOsc8(text, img.href) : text;
         }
         case 'br':
           return '\n';
@@ -199,7 +447,7 @@ function renderBlockTokens(tokens: Token[], width: number): string[] {
         for (const rawCodeLine of c.text.split('\n')) {
           const wrappedCode = wrapLine(rawCodeLine, Math.max(16, borderWidth - 2));
           for (const codeLine of wrappedCode.length > 0 ? wrappedCode : ['']) {
-            lines.push(`${chalk.dim('│')} ${chalk.green(codeLine)}`);
+            lines.push(`${chalk.dim('│')} ${linkifyCodeLine(codeLine)}`);
           }
         }
         lines.push(chalk.dim(`└${'─'.repeat(Math.max(2, borderWidth - 1))}`), '');
@@ -244,14 +492,23 @@ function renderBlockTokens(tokens: Token[], width: number): string[] {
   return lines;
 }
 
-export function renderMarkdown(markdown: string, width = 80): string {
+export function renderMarkdownLines(markdown: string, width = 80): RenderedMarkdownLine[] {
   if (!markdown) {
-    return '';
+    return [];
   }
   const tokens = marked.lexer(markdown);
   const lines = renderBlockTokens(tokens, Math.max(20, width));
   while (lines.length > 0 && lines[lines.length - 1] === '') {
     lines.pop();
   }
-  return lines.join('\n');
+  return lines.map((text) => ({
+    text,
+    links: extractLineLinkSpans(text),
+  }));
+}
+
+export function renderMarkdown(markdown: string, width = 80): string {
+  return renderMarkdownLines(markdown, width)
+    .map((line) => line.text)
+    .join('\n');
 }

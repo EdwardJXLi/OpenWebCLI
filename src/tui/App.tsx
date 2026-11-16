@@ -1634,6 +1634,9 @@ export function App({
               allowArrowScroll={focus === 'composer' && modal === null}
               externalScroll={chatScrollRequest}
               externalClick={chatClickRequest}
+              originX={sidebarWidth + 1}
+              originY={statusHeight + 1}
+              mouseActive={modal === null}
               width={chatWidth}
               height={bodyHeight}
               onEditUserMessage={(msgId, newContent) => {
@@ -1671,6 +1674,10 @@ export function App({
                 void copyToClipboard(content).then((ok) => {
                   flashNotice(ok ? 'Copied message to clipboard' : 'Clipboard copy unavailable');
                 });
+              }}
+              onOpenUrl={(url) => {
+                const ok = openExternalUrl(url);
+                flashNotice(ok ? `Opened ${url}` : `Could not open ${url}`);
               }}
             />
           </Box>

@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import chalk from 'chalk';
 import { Box, Text, useInput } from 'ink';
 import {
   getMessageReasoning,
@@ -7,14 +8,42 @@ import {
   getSiblingsInfo,
 } from '../../api/chatTree.js';
 import type { ChatMessageNode, ChatObject } from '../../api/types.js';
-import { renderMarkdown } from '../utils/markdown.js';
+import {
+  extractLineLinkSpans,
+  highlightAnsiSpan,
+  isClickableUrl,
+  renderMarkdownLines,
+  wrapOsc8,
+  type MarkdownLinkSpan,
+} from '../utils/markdown.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
+import { useMouse } from '../utils/useMouse.js';
 import { TextInput } from './TextInput.js';
 
 export interface RenderedLine {
   key: string;
   msgIdx?: number;
+  links?: MarkdownLinkSpan[];
   node: React.ReactNode;
+  renderHovered?: (hovered: MarkdownLinkSpan) => React.ReactNode;
+}
+
+export interface HoveredLink {
+  lineKey: string;
+  startCol: number;
+  endCol: number;
+  url: string;
+}
+
+export function findClickedLink(
+  line: Pick<RenderedLine, 'links'> | undefined,
+  localX: number,
+): MarkdownLinkSpan | undefined {
+  if (!line?.links || line.links.length === 0) {
+    return undefined;
+  }
+  const textCol = localX - 2;
+  return line.links.find((link) => textCol >= link.startCol && textCol < link.endCol);
 }
 
 export interface ChatViewProps {
@@ -26,12 +55,16 @@ export interface ChatViewProps {
   allowArrowScroll?: boolean;
   externalScroll?: { seq: number; delta: number };
   externalClick?: { seq: number; localY: number; localX: number };
+  originX?: number;
+  originY?: number;
+  mouseActive?: boolean;
   width: number;
   height: number;
   onEditUserMessage: (messageId: string, newContent: string) => void;
   onRegenerateMessage: (assistantMessageId: string) => void;
   onSwitchBranch: (messageId: string, direction: 'prev' | 'next') => void;
   onCopyMessage: (content: string) => void;
+  onOpenUrl?: (url: string) => void;
 }
 
 export function ChatView({
@@ -43,19 +76,28 @@ export function ChatView({
   allowArrowScroll = false,
   externalScroll,
   externalClick,
+  originX,
+  originY,
+  mouseActive = true,
   width,
   height,
   onEditUserMessage,
   onRegenerateMessage,
   onSwitchBranch,
   onCopyMessage,
+  onOpenUrl,
 }: ChatViewProps): React.JSX.Element {
   const [selectedMsgIdx, setSelectedMsgIdx] = useState<number>(Math.max(0, messages.length - 1));
   const [scrollOffset, setScrollOffset] = useState<number>(0);
   const [showReasoning, setShowReasoning] = useState<boolean>(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<string>('');
-  const lastLoadedKeyRef = React.useRef<string>('');
+  const [hoveredLink, setHoveredLink] = useState<HoveredLink | null>(null);
+  const lastLoadedKeyRef = useRef<string>('');
+  const onOpenUrlRef = useRef(onOpenUrl);
+  onOpenUrlRef.current = onOpenUrl;
+  const hoveredLinkRef = useRef<HoveredLink | null>(null);
+  hoveredLinkRef.current = hoveredLink;
 
   const safeMsgIdx = Math.min(selectedMsgIdx, Math.max(0, messages.length - 1));
   const selectedMsg = messages[safeMsgIdx];
@@ -312,19 +354,39 @@ export function ChatView({
           ),
         });
       } else if (displayText) {
-        const formatted = renderMarkdown(displayText, contentWidth);
-        formatted.split('\n').forEach((l, lineIdx) => {
+        const formattedLines = renderMarkdownLines(displayText, contentWidth);
+        formattedLines.forEach((mdLine, lineIdx) => {
+          const shiftedLinks =
+            mdLine.links.length > 0
+              ? mdLine.links.map((s) => ({
+                  startCol: s.startCol + 4,
+                  endCol: s.endCol + 4,
+                  url: s.url,
+                }))
+              : undefined;
           lines.push({
             key: `${msg.id}:body-${lineIdx}`,
             msgIdx: idx,
+            links: shiftedLinks,
             node: (
               <Text wrap="truncate-end">
                 <Text color={roleColor} dimColor>
                   {'  │ '}
                 </Text>
-                {l}
+                {mdLine.text}
               </Text>
             ),
+            renderHovered:
+              shiftedLinks !== undefined
+                ? (hovered) => (
+                    <Text wrap="truncate-end">
+                      <Text color={roleColor} dimColor>
+                        {'  │ '}
+                      </Text>
+                      {highlightAnsiSpan(mdLine.text, hovered.startCol - 4, hovered.endCol - 4)}
+                    </Text>
+                  )
+                : undefined,
           });
         });
       } else if (isStreaming && idx === messages.length - 1) {
@@ -340,17 +402,30 @@ export function ChatView({
       }
 
       if (msg.sources && msg.sources.length > 0) {
-        const sourceNames = msg.sources
-          .map((s) => s.source?.name ?? s.source?.url ?? s.source?.id ?? 'source')
-          .slice(0, 5);
+        const sourceParts = msg.sources.slice(0, 5).map((s) => {
+          const label = s.source?.name ?? s.source?.url ?? s.source?.id ?? 'source';
+          const url = s.source?.url ?? '';
+          return isClickableUrl(url) ? wrapOsc8(chalk.underline.blue(label), url) : label;
+        });
+        const sourceLineText = `  Sources: ${sourceParts.join(' · ')}`;
+        const sourceLinks = extractLineLinkSpans(sourceLineText);
         lines.push({
           key: `${msg.id}:sources`,
           msgIdx: idx,
+          links: sourceLinks.length > 0 ? sourceLinks : undefined,
           node: (
             <Text color="blue" wrap="truncate-end">
-              {'  '}Sources: {sourceNames.join(' · ')}
+              {sourceLineText}
             </Text>
           ),
+          renderHovered:
+            sourceLinks.length > 0
+              ? (hovered) => (
+                  <Text color="blue" wrap="truncate-end">
+                    {highlightAnsiSpan(sourceLineText, hovered.startCol, hovered.endCol)}
+                  </Text>
+                )
+              : undefined,
         });
       }
 
@@ -388,6 +463,46 @@ export function ChatView({
   const clampedOffset = Math.min(scrollOffset, maxOffset);
   const startLine = Math.max(0, renderedLines.length - viewportHeight - clampedOffset);
   const visibleLines = renderedLines.slice(startLine, startLine + viewportHeight);
+  const visibleLinesRef = useRef(visibleLines);
+  visibleLinesRef.current = visibleLines;
+
+  useEffect(() => {
+    setHoveredLink(null);
+  }, [chatKey, clampedOffset, mouseActive]);
+
+  useMouse(
+    (evt) => {
+      if (evt.action !== 'motion' || originX === undefined || originY === undefined) {
+        return;
+      }
+      const localX = evt.x - originX;
+      const localY = evt.y - originY;
+      let nextHover: HoveredLink | null = null;
+      if (localX >= 0 && localX < width && localY >= 1 && localY <= visibleLinesRef.current.length) {
+        const line = visibleLinesRef.current[localY - 1];
+        const hitLink = findClickedLink(line, localX);
+        if (line && hitLink) {
+          nextHover = {
+            lineKey: line.key,
+            startCol: hitLink.startCol,
+            endCol: hitLink.endCol,
+            url: hitLink.url,
+          };
+        }
+      }
+      const prev = hoveredLinkRef.current;
+      if (
+        prev?.lineKey === nextHover?.lineKey &&
+        prev?.startCol === nextHover?.startCol &&
+        prev?.endCol === nextHover?.endCol &&
+        prev?.url === nextHover?.url
+      ) {
+        return;
+      }
+      setHoveredLink(nextHover);
+    },
+    { isActive: mouseActive && originX !== undefined && originY !== undefined },
+  );
 
   const scrollBy = (delta: number) => {
     setScrollOffset((s) => Math.max(0, Math.min(maxOffset, Math.min(s, maxOffset) + delta)));
@@ -470,6 +585,10 @@ export function ChatView({
       const clickedLine = visibleLines[lineIdx];
       if (clickedLine?.msgIdx !== undefined) {
         setSelectedMsgIdx(clickedLine.msgIdx);
+      }
+      const hitLink = findClickedLink(clickedLine, externalClick.localX);
+      if (hitLink) {
+        onOpenUrlRef.current?.(hitLink.url);
       }
     }
   }, [externalClick]);
@@ -604,11 +723,14 @@ export function ChatView({
       paddingX={1}
     >
       <Box flexDirection="column" flexGrow={1} height={viewportHeight}>
-        {visibleLines.map((line) => (
-          <Box key={line.key} width={innerWidth} height={1}>
-            {line.node}
-          </Box>
-        ))}
+        {visibleLines.map((line) => {
+          const isHovered = hoveredLink !== null && hoveredLink.lineKey === line.key;
+          return (
+            <Box key={line.key} width={innerWidth} height={1}>
+              {isHovered && line.renderHovered ? line.renderHovered(hoveredLink) : line.node}
+            </Box>
+          );
+        })}
       </Box>
 
       {editingId ? (

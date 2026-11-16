@@ -100,7 +100,7 @@ program
     }
 
     if (process.stdout.isTTY) {
-      process.stdout.write('\r\x1b[?1000h\x1b[?1006h');
+      process.stdout.write('\r\x1b[?1000h\x1b[?1003h\x1b[?1006h');
     }
 
     try {
@@ -131,7 +131,7 @@ program
         process.stdin.setRawMode?.(false);
       }
       if (process.stdout.isTTY) {
-        process.stdout.write('\x1b[?1006l\x1b[?1000l');
+        process.stdout.write('\x1b[?1006l\x1b[?1003l\x1b[?1000l');
       }
     }
   });
