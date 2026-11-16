@@ -1,6 +1,106 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Text, useInput } from 'ink';
+import { Box, Text, measureElement, useInput, type DOMElement } from 'ink';
+import {
+  copySelectionToClipboard,
+  setActiveTextSelection,
+} from '../utils/clipboard.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
+import { useMouse } from '../utils/useMouse.js';
+
+export interface TextSelectionRange {
+  anchor: number;
+  focus: number;
+}
+
+export interface InputRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface InputViewWindow {
+  viewStart: number;
+  viewEnd: number;
+}
+
+export function normalizeTextSelection(sel: TextSelectionRange): {
+  start: number;
+  end: number;
+} {
+  return sel.anchor <= sel.focus
+    ? { start: sel.anchor, end: sel.focus }
+    : { start: sel.focus, end: sel.anchor };
+}
+
+export function computeInputViewWindow(
+  textLength: number,
+  cursorOffset: number,
+  maxWidth?: number,
+  focused = true,
+  prevViewStart = 0,
+): InputViewWindow {
+  if (textLength === 0) {
+    return { viewStart: 0, viewEnd: 0 };
+  }
+  if (!focused) {
+    const viewEnd =
+      maxWidth && maxWidth > 2 && textLength > maxWidth ? maxWidth - 1 : textLength;
+    return { viewStart: 0, viewEnd };
+  }
+  if (!maxWidth || maxWidth <= 2 || textLength < maxWidth) {
+    return { viewStart: 0, viewEnd: textLength };
+  }
+
+  const windowSize = maxWidth - 1;
+  const clampedCursor = Math.max(0, Math.min(textLength, cursorOffset));
+  const maxViewStart = Math.max(0, textLength - windowSize + 1);
+  let viewStart = Math.max(0, Math.min(prevViewStart, maxViewStart));
+
+  if (clampedCursor < viewStart) {
+    viewStart = clampedCursor;
+  } else if (clampedCursor >= viewStart + windowSize) {
+    viewStart = clampedCursor - windowSize + 1;
+  }
+
+  const viewEnd = Math.min(textLength, viewStart + windowSize);
+  return { viewStart, viewEnd };
+}
+
+export function isPointInInputRect(
+  rect: InputRect,
+  mouseX: number,
+  mouseY: number,
+): boolean {
+  if (rect.width <= 0 || rect.height <= 0) {
+    return false;
+  }
+  const localX = mouseX - (rect.x + 1);
+  const localY = mouseY - (rect.y + 1);
+  return localX >= 0 && localX < rect.width && localY >= 0 && localY < rect.height;
+}
+
+export function resolveMouseTextOffset(
+  rect: InputRect,
+  mouseX: number,
+  viewStart: number,
+  textLength: number,
+): number {
+  const localX = mouseX - (rect.x + 1);
+  const clampedLocalX = Math.max(0, Math.min(rect.width, localX));
+  return Math.max(0, Math.min(textLength, viewStart + clampedLocalX));
+}
+
+export function resolveMouseTextSelection(
+  rect: InputRect,
+  anchorOffset: number,
+  focusMouseX: number,
+  viewStart: number,
+  textLength: number,
+): TextSelectionRange {
+  const focus = resolveMouseTextOffset(rect, focusMouseX, viewStart, textLength);
+  return { anchor: anchorOffset, focus };
+}
 
 export interface TextInputProps {
   value: string;
@@ -22,18 +122,178 @@ export function TextInput({
   maxWidth,
 }: TextInputProps): React.JSX.Element {
   const [cursorOffset, setCursorOffset] = useState(value.length);
+  const [selection, setSelection] = useState<TextSelectionRange | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState(0);
+
+  const boxRef = useRef<DOMElement | null>(null);
+  const instanceIdRef = useRef<symbol>(Symbol('TextInput'));
   const lastInternalValueRef = useRef(value);
+  const prevFocusRef = useRef(focus);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const maskRef = useRef(mask);
+  maskRef.current = mask;
+  const selectionRef = useRef<TextSelectionRange | null>(null);
+  selectionRef.current = selection;
+  const viewStartRef = useRef(0);
+  const dragRef = useRef<{
+    anchor: number;
+    focus: number;
+    dragged: boolean;
+    viewStart: number;
+    rect: InputRect;
+  } | null>(null);
+
+  useEffect(() => {
+    if (boxRef.current) {
+      const rect = measureElement(boxRef.current);
+      if (rect.width > 0 && rect.width !== measuredWidth) {
+        setMeasuredWidth(rect.width);
+      }
+    }
+  });
+
+  useEffect(() => {
+    if (prevFocusRef.current && !focus) {
+      setSelection(null);
+      dragRef.current = null;
+    }
+    prevFocusRef.current = focus;
+  }, [focus]);
 
   useEffect(() => {
     if (value !== lastInternalValueRef.current) {
       lastInternalValueRef.current = value;
       setCursorOffset(value.length);
+      setSelection(null);
+      dragRef.current = null;
       return;
     }
     if (cursorOffset > value.length) {
       setCursorOffset(value.length);
     }
   }, [value, cursorOffset]);
+
+  useEffect(() => {
+    const id = instanceIdRef.current;
+    if (mask || !selection) {
+      setActiveTextSelection(id, null);
+      return;
+    }
+    const { start, end } = normalizeTextSelection(selection);
+    if (start >= end) {
+      setActiveTextSelection(id, null);
+      return;
+    }
+    setActiveTextSelection(id, () => {
+      const current = valueRef.current;
+      const selected = current.slice(start, end);
+      if (!selected) {
+        return false;
+      }
+      void copySelectionToClipboard(selected);
+      setSelection(null);
+      return true;
+    });
+  }, [selection, mask, value]);
+
+  useEffect(() => {
+    const id = instanceIdRef.current;
+    return () => {
+      setActiveTextSelection(id, null);
+    };
+  }, []);
+
+  useMouse((evt) => {
+    if (evt.action === 'press' && evt.button === 0) {
+      if (!boxRef.current) {
+        return;
+      }
+      const rect = measureElement(boxRef.current);
+      if (!isPointInInputRect(rect, evt.x, evt.y)) {
+        dragRef.current = null;
+        if (selectionRef.current !== null) {
+          setSelection(null);
+        }
+        return;
+      }
+      const currentViewStart = viewStartRef.current;
+      const offset = resolveMouseTextOffset(
+        rect,
+        evt.x,
+        currentViewStart,
+        valueRef.current.length,
+      );
+      dragRef.current = {
+        anchor: offset,
+        focus: offset,
+        dragged: false,
+        viewStart: currentViewStart,
+        rect,
+      };
+      setCursorOffset(offset);
+      if (selectionRef.current !== null) {
+        setSelection(null);
+      }
+      return;
+    }
+
+    if (evt.action === 'motion') {
+      const drag = dragRef.current;
+      if (!drag) {
+        return;
+      }
+      const rect = boxRef.current ? measureElement(boxRef.current) : drag.rect;
+      drag.rect = rect;
+      const nextSel = resolveMouseTextSelection(
+        rect,
+        drag.anchor,
+        evt.x,
+        drag.viewStart,
+        valueRef.current.length,
+      );
+      if (nextSel.focus !== drag.focus) {
+        drag.focus = nextSel.focus;
+        if (nextSel.focus !== drag.anchor) {
+          drag.dragged = true;
+        }
+        setCursorOffset(nextSel.focus);
+        if (drag.dragged) {
+          setSelection(
+            nextSel.focus === drag.anchor ? null : { anchor: drag.anchor, focus: nextSel.focus },
+          );
+        }
+      }
+      return;
+    }
+
+    if (evt.action === 'release' && evt.button === 0) {
+      const drag = dragRef.current;
+      if (!drag) {
+        return;
+      }
+      dragRef.current = null;
+      const rect = boxRef.current ? measureElement(boxRef.current) : drag.rect;
+      const nextSel = resolveMouseTextSelection(
+        rect,
+        drag.anchor,
+        evt.x,
+        drag.viewStart,
+        valueRef.current.length,
+      );
+      setCursorOffset(nextSel.focus);
+      setSelection(null);
+      if (drag.dragged && !maskRef.current) {
+        const { start, end } = normalizeTextSelection(nextSel);
+        if (start < end) {
+          const selected = valueRef.current.slice(start, end);
+          if (selected.length > 0) {
+            void copySelectionToClipboard(selected);
+          }
+        }
+      }
+    }
+  });
 
   useInput(
     (input, key) => {
@@ -45,34 +305,96 @@ export function TextInput({
         return;
       }
 
+      if (key.escape) {
+        if (selectionRef.current !== null) {
+          setSelection(null);
+        }
+        return;
+      }
+
+      const lower = input.toLowerCase();
+      const isCopyShortcut =
+        (key.meta && lower === 'c') ||
+        (key.super && lower === 'c') ||
+        (key.ctrl && (input === 'C' || (key.shift && lower === 'c'))) ||
+        (key.ctrl && lower === 'y');
+
+      if (isCopyShortcut) {
+        if (!mask && selectionRef.current !== null) {
+          const { start, end } = normalizeTextSelection(selectionRef.current);
+          if (start < end) {
+            void copySelectionToClipboard(value.slice(start, end));
+          }
+        }
+        return;
+      }
+
       if (key.return) {
         if (!key.ctrl && !key.meta) {
+          setSelection(null);
           onSubmit?.(value);
         }
         return;
       }
 
       if (key.leftArrow) {
-        setCursorOffset((pos) => Math.max(0, pos - 1));
+        if (key.shift) {
+          const anchor = selectionRef.current?.anchor ?? cursorOffset;
+          const nextFocus = Math.max(0, cursorOffset - 1);
+          setCursorOffset(nextFocus);
+          setSelection(nextFocus === anchor ? null : { anchor, focus: nextFocus });
+        } else if (selectionRef.current !== null) {
+          const { start } = normalizeTextSelection(selectionRef.current);
+          setSelection(null);
+          setCursorOffset(start);
+        } else {
+          setCursorOffset((pos) => Math.max(0, pos - 1));
+        }
         return;
       }
 
       if (key.rightArrow) {
-        setCursorOffset((pos) => Math.min(value.length, pos + 1));
+        if (key.shift) {
+          const anchor = selectionRef.current?.anchor ?? cursorOffset;
+          const nextFocus = Math.min(value.length, cursorOffset + 1);
+          setCursorOffset(nextFocus);
+          setSelection(nextFocus === anchor ? null : { anchor, focus: nextFocus });
+        } else if (selectionRef.current !== null) {
+          const { end } = normalizeTextSelection(selectionRef.current);
+          setSelection(null);
+          setCursorOffset(end);
+        } else {
+          setCursorOffset((pos) => Math.min(value.length, pos + 1));
+        }
         return;
       }
 
       if (key.home || (key.ctrl && input === 'a')) {
-        setCursorOffset(0);
+        if (key.home && key.shift) {
+          const anchor = selectionRef.current?.anchor ?? cursorOffset;
+          setCursorOffset(0);
+          setSelection(anchor === 0 ? null : { anchor, focus: 0 });
+        } else {
+          setSelection(null);
+          setCursorOffset(0);
+        }
         return;
       }
 
       if (key.end || (key.ctrl && input === 'e')) {
-        setCursorOffset(value.length);
+        if (key.end && key.shift) {
+          const anchor = selectionRef.current?.anchor ?? cursorOffset;
+          setCursorOffset(value.length);
+          setSelection(anchor === value.length ? null : { anchor, focus: value.length });
+        } else {
+          setSelection(null);
+          setCursorOffset(value.length);
+        }
         return;
       }
 
       if (key.ctrl && input === 'u') {
+        setSelection(null);
         lastInternalValueRef.current = '';
         onChange('');
         setCursorOffset(0);
@@ -80,6 +402,7 @@ export function TextInput({
       }
 
       if (key.ctrl && input === 'w') {
+        setSelection(null);
         const before = value.slice(0, cursorOffset);
         const after = value.slice(cursorOffset);
         const trimmed = before.replace(/\S+\s*$/, '');
@@ -91,6 +414,18 @@ export function TextInput({
       }
 
       if (key.backspace || key.delete) {
+        if (selectionRef.current !== null) {
+          const { start, end } = normalizeTextSelection(selectionRef.current);
+          if (start < end) {
+            const next = value.slice(0, start) + value.slice(end);
+            setSelection(null);
+            lastInternalValueRef.current = next;
+            onChange(next);
+            setCursorOffset(start);
+            return;
+          }
+          setSelection(null);
+        }
         if (cursorOffset > 0) {
           const next = value.slice(0, cursorOffset - 1) + value.slice(cursorOffset);
           lastInternalValueRef.current = next;
@@ -100,10 +435,22 @@ export function TextInput({
         return;
       }
 
-      if (!key.ctrl && !key.meta && input) {
+      if (!key.ctrl && !key.meta && !key.super && input) {
         const sanitized = input.replace(/[\r\n]+/g, ' ');
         if (!sanitized) {
           return;
+        }
+        if (selectionRef.current !== null) {
+          const { start, end } = normalizeTextSelection(selectionRef.current);
+          if (start < end) {
+            const next = value.slice(0, start) + sanitized + value.slice(end);
+            setSelection(null);
+            lastInternalValueRef.current = next;
+            onChange(next);
+            setCursorOffset(start + sanitized.length);
+            return;
+          }
+          setSelection(null);
         }
         const next =
           value.slice(0, cursorOffset) + sanitized + value.slice(cursorOffset);
@@ -116,58 +463,107 @@ export function TextInput({
   );
 
   const displayed = (mask ? mask.repeat(value.length) : value).replace(/[\r\n]/g, ' ');
+  const effectiveMaxWidth = maxWidth ?? (measuredWidth > 0 ? measuredWidth : undefined);
 
   if (!displayed) {
+    viewStartRef.current = 0;
     const shownPlaceholder =
-      maxWidth && maxWidth > 2 && placeholder.length > maxWidth
-        ? `${placeholder.slice(0, maxWidth - 1)}…`
+      effectiveMaxWidth && effectiveMaxWidth > 2 && placeholder.length > effectiveMaxWidth
+        ? `${placeholder.slice(0, effectiveMaxWidth - 1)}…`
         : placeholder;
     if (!focus) {
       return (
-        <Text dimColor wrap="truncate-end">
-          {shownPlaceholder}
-        </Text>
+        <Box ref={boxRef} flexGrow={1} height={1}>
+          <Text dimColor wrap="truncate-end">
+            {shownPlaceholder}
+          </Text>
+        </Box>
       );
     }
     const [firstChar = ' ', ...restChars] = Array.from(shownPlaceholder);
     const restPlaceholder = restChars.join('');
     return (
-      <Text wrap="truncate-end">
-        <Text inverse>{firstChar}</Text>
-        {restPlaceholder && <Text dimColor>{restPlaceholder}</Text>}
-      </Text>
+      <Box ref={boxRef} flexGrow={1} height={1}>
+        <Text wrap="truncate-end">
+          <Text inverse>{firstChar}</Text>
+          {restPlaceholder && <Text dimColor>{restPlaceholder}</Text>}
+        </Text>
+      </Box>
     );
   }
 
-  if (!focus) {
+  if (!focus && selection === null) {
+    viewStartRef.current = 0;
     const shown =
-      maxWidth && maxWidth > 2 && displayed.length > maxWidth
-        ? `${displayed.slice(0, maxWidth - 1)}…`
+      effectiveMaxWidth && effectiveMaxWidth > 2 && displayed.length > effectiveMaxWidth
+        ? `${displayed.slice(0, effectiveMaxWidth - 1)}…`
         : displayed;
-    return <Text wrap="truncate-end">{shown}</Text>;
+    return (
+      <Box ref={boxRef} flexGrow={1} height={1}>
+        <Text wrap="truncate-end">{shown}</Text>
+      </Box>
+    );
   }
 
-  let viewStart = 0;
-  let viewEnd = displayed.length;
-  if (maxWidth && maxWidth > 2 && displayed.length >= maxWidth) {
-    const windowSize = maxWidth - 1;
-    if (cursorOffset >= windowSize) {
-      viewStart = cursorOffset - windowSize + 1;
-    }
-    viewEnd = Math.min(displayed.length, viewStart + windowSize);
-  }
+  const { viewStart, viewEnd } = computeInputViewWindow(
+    displayed.length,
+    cursorOffset,
+    effectiveMaxWidth,
+    focus || selection !== null,
+    viewStartRef.current,
+  );
+  viewStartRef.current = viewStart;
 
   const sliced = displayed.slice(viewStart, viewEnd);
   const localCursor = cursorOffset - viewStart;
-  const beforeCursor = sliced.slice(0, localCursor);
-  const cursorChar = sliced[localCursor] ?? ' ';
-  const afterCursor = sliced.slice(localCursor + 1);
+  const normSel = selection ? normalizeTextSelection(selection) : null;
+  const localSelStart = normSel ? Math.max(0, normSel.start - viewStart) : 0;
+  const localSelEnd = normSel ? Math.min(sliced.length, normSel.end - viewStart) : 0;
+  const hasSel = normSel !== null && localSelEnd > localSelStart;
+
+  const segments: React.ReactNode[] = [];
+  let i = 0;
+  while (i < sliced.length) {
+    const isCur = focus && i === localCursor;
+    const isSel = hasSel && i >= localSelStart && i < localSelEnd;
+    let j = i + 1;
+    if (!isCur) {
+      while (j < sliced.length) {
+        const nextCur = focus && j === localCursor;
+        const nextSel = hasSel && j >= localSelStart && j < localSelEnd;
+        if (nextCur || nextSel !== isSel) {
+          break;
+        }
+        j++;
+      }
+    }
+    const chunk = sliced.slice(i, j);
+    if (isCur) {
+      segments.push(
+        <Text key={`cur-${i}`} inverse>
+          {chunk}
+        </Text>,
+      );
+    } else if (isSel) {
+      segments.push(
+        <Text key={`sel-${i}`} backgroundColor="blue" color="white">
+          {chunk}
+        </Text>,
+      );
+    } else {
+      segments.push(chunk);
+    }
+    i = j;
+  }
+
+  const showTrailingCursor = focus && localCursor >= sliced.length;
 
   return (
-    <Text wrap="truncate-end">
-      {beforeCursor}
-      <Text inverse>{cursorChar}</Text>
-      {afterCursor}
-    </Text>
+    <Box ref={boxRef} flexGrow={1} height={1}>
+      <Text wrap="truncate-end">
+        {segments}
+        {showTrailingCursor && <Text inverse> </Text>}
+      </Text>
+    </Box>
   );
 }

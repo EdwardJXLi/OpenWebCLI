@@ -455,6 +455,10 @@ export function ChatView({
   innerWidthRef.current = innerWidth;
   const clampedOffsetRef = useRef(clampedOffset);
   clampedOffsetRef.current = clampedOffset;
+  const viewportHeightRef = useRef(viewportHeight);
+  viewportHeightRef.current = viewportHeight;
+  const editingIdRef = useRef(editingId);
+  editingIdRef.current = editingId;
 
   useEffect(() => {
     setHoveredLink(null);
@@ -483,10 +487,22 @@ export function ChatView({
         if (localX < 0 || localX >= width || localY < 0 || localY >= height) {
           return;
         }
-        if (localY === height - 2 && clampedOffsetRef.current > 0 && localX >= width - 10) {
+        if (
+          !editingIdRef.current &&
+          localY === height - 2 &&
+          clampedOffsetRef.current > 0 &&
+          localX >= width - 10
+        ) {
           setScrollOffset(0);
           dragRef.current = null;
           setSelection(null);
+          return;
+        }
+        if (localY < 1 || localY > viewportHeightRef.current) {
+          dragRef.current = null;
+          if (selectionRef.current !== null) {
+            setSelection(null);
+          }
           return;
         }
         if (localY >= 1 && localY <= visLen) {

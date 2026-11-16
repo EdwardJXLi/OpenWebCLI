@@ -1,4 +1,41 @@
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+
+export const clipboardEmitter = new EventEmitter();
+clipboardEmitter.setMaxListeners(16);
+
+interface ActiveTextSelection {
+  id: symbol;
+  copy: () => boolean;
+}
+
+let activeTextSelection: ActiveTextSelection | null = null;
+
+export function setActiveTextSelection(
+  id: symbol,
+  copy: (() => boolean) | null,
+): void {
+  if (copy === null) {
+    if (activeTextSelection?.id === id) {
+      activeTextSelection = null;
+    }
+    return;
+  }
+  activeTextSelection = { id, copy };
+}
+
+export function copyActiveTextSelection(): boolean {
+  if (!activeTextSelection) {
+    return false;
+  }
+  return activeTextSelection.copy();
+}
+
+export async function copySelectionToClipboard(text: string): Promise<boolean> {
+  const ok = await copyToClipboard(text);
+  clipboardEmitter.emit('copy', ok);
+  return ok;
+}
 
 export async function copyToClipboard(text: string): Promise<boolean> {
   // Always emit OSC 52 escape sequence for terminal emulators that support it

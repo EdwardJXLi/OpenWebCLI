@@ -61,7 +61,11 @@ import { MemoriesModal } from './components/modals/MemoriesModal.js';
 import { ModelModal } from './components/modals/ModelModal.js';
 import { PromptsModal } from './components/modals/PromptsModal.js';
 import { RagModal } from './components/modals/RagModal.js';
-import { copyToClipboard } from './utils/clipboard.js';
+import {
+  clipboardEmitter,
+  copyActiveTextSelection,
+  copyToClipboard,
+} from './utils/clipboard.js';
 import { resolveCtrlCAction, type FocusPane } from './utils/keyboard.js';
 import { isSgrMouseInput, mouseEmitter, type MouseEvent } from './utils/mouse.js';
 import { useTerminalSize } from './utils/useTerminalSize.js';
@@ -194,6 +198,16 @@ export function App({
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
   }, []);
+
+  useEffect(() => {
+    const onCopy = (ok: boolean) => {
+      flashNotice(ok ? 'Copied selection to clipboard' : 'Clipboard copy unavailable');
+    };
+    clipboardEmitter.on('copy', onCopy);
+    return () => {
+      clipboardEmitter.removeListener('copy', onCopy);
+    };
+  }, [flashNotice]);
 
   const refreshModels = useCallback(async () => {
     try {
@@ -1186,6 +1200,10 @@ export function App({
       return;
     }
     if (key.ctrl && input === 'c') {
+      if (copyActiveTextSelection()) {
+        clearCtrlCPending();
+        return;
+      }
       const action = resolveCtrlCAction({
         hasModal: modal !== null,
         focus,

@@ -1,10 +1,11 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
 import { ApiError, OpenWebUIClient } from '../../api/client.js';
 import type { ServerConfig, SigninResult } from '../../api/types.js';
 import { buildOAuthLoginUrl, extractTokenFromInput, openExternalUrl } from '../../cli/oidc.js';
 import { normalizeServerUrl, upsertProfile } from '../../config/store.js';
 import type { AuthType, ResolvedConnection } from '../../config/types.js';
+import { clipboardEmitter, copyActiveTextSelection } from '../utils/clipboard.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
 import { useMouse } from '../utils/useMouse.js';
 import { useTerminalSize } from '../utils/useTerminalSize.js';
@@ -83,6 +84,16 @@ export function LoginScreen({
 
   const armCtrlCPending = useCallback(() => {
     setCtrlCPending(true);
+  }, []);
+
+  useEffect(() => {
+    const onCopy = (ok: boolean) => {
+      setInfo(ok ? 'Copied selection to clipboard' : 'Clipboard copy unavailable');
+    };
+    clipboardEmitter.on('copy', onCopy);
+    return () => {
+      clipboardEmitter.removeListener('copy', onCopy);
+    };
   }, []);
 
   const normalizedUrl = useMemo(
@@ -336,6 +347,10 @@ export function LoginScreen({
       return;
     }
     if (key.ctrl && input === 'c') {
+      if (copyActiveTextSelection()) {
+        clearCtrlCPending();
+        return;
+      }
       if (ctrlCPending) {
         clearCtrlCPending();
         exit();
