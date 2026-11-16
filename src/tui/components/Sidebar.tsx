@@ -10,27 +10,37 @@ const SIDEBAR_HELP_TOKENS = [
   '↑↓:pick',
   '⏎:open',
   'n:new',
-  'N:dir',
+  'R:refresh',
   'd:del',
   'r:ren',
+  'N:dir',
   'p:pin',
   'm:move',
   'a:arch',
   'f:fork',
-  'R:refresh',
 ];
 
-function wrapTokens(tokens: string[], maxWidth: number): string[] {
+function wrapTokens(tokens: string[], maxWidth: number, maxLines = Number.POSITIVE_INFINITY): string[] {
   const lines: string[] = [];
   let current = '';
-  for (const token of tokens) {
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index]!;
     if (!current) {
       current = token;
+      index += 1;
     } else if (current.length + 1 + token.length <= maxWidth) {
       current = `${current} ${token}`;
-    } else {
+      index += 1;
+    } else if (lines.length + 1 < maxLines) {
       lines.push(current);
-      current = token;
+      current = '';
+    } else {
+      const parts = current.split(' ');
+      const base = parts.length > 1 ? parts.slice(0, -1).join(' ') : current;
+      const line = `${base} …`;
+      lines.push(line.length <= maxWidth ? line : `${line.slice(0, maxWidth - 1)}…`);
+      return lines;
     }
   }
   if (current) {
@@ -288,7 +298,7 @@ export function Sidebar({
     ? [`Delete ${confirmDelete.kind}? (y/N)`]
     : !focused
       ? ['Tab:chats']
-      : wrapTokens(SIDEBAR_HELP_TOKENS, innerWidth);
+      : wrapTokens(SIDEBAR_HELP_TOKENS, innerWidth, 2);
   const footerHeight = footerLines.length;
   const listViewport = Math.max(3, height - 5 - footerHeight);
   const maxScrollTop = Math.max(0, rows.length - listViewport);
