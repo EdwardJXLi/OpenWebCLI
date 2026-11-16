@@ -17,6 +17,7 @@ const SIDEBAR_HELP_TOKENS = [
   'm:move',
   'a:arch',
   'f:fork',
+  'R:refresh',
 ];
 
 function wrapTokens(tokens: string[], maxWidth: number): string[] {
@@ -86,6 +87,7 @@ export interface SidebarProps {
   onDeleteChat: (chatId: string) => void;
   onRenameChat: (chatId: string, newTitle: string) => void;
   onMoveChatFolder: (chatId: string) => void;
+  onRefresh: () => void;
 }
 
 export function Sidebar({
@@ -115,6 +117,7 @@ export function Sidebar({
   onDeleteChat,
   onRenameChat,
   onMoveChatFolder,
+  onRefresh,
 }: SidebarProps): React.JSX.Element {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
@@ -462,6 +465,10 @@ export function Sidebar({
       if (input === 'N') {
         setNewFolderName('');
         setCreatingFolder(true);
+        return;
+      }
+      if (input === 'R') {
+        onRefresh();
         return;
       }
       if (input === '1') {

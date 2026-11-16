@@ -1608,6 +1608,7 @@ export function App({
                     );
                 }}
                 onNewChat={startNewChat}
+                onRefresh={() => void refreshSidebar()}
                 onPinChat={(id) => void client.togglePinChat(id).then(() => refreshSidebar())}
                 onArchiveChat={(id) =>
                   void client.toggleArchiveChat(id).then(() => refreshSidebar())
