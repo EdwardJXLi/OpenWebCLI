@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, measureElement, useInput, type DOMElement } from 'ink';
+import {
+  copySelectionToClipboard,
+  setActiveTextSelection,
+} from '../utils/clipboard.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
+import { useMouse } from '../utils/useMouse.js';
 import {
   clampScrollTop,
   computeVisualLines,
@@ -9,7 +14,80 @@ import {
   normalizeNewlines,
   offsetAtVisualPosition,
   prevCodePointOffset,
+  type VisualLine,
 } from '../utils/multiline.js';
+import {
+  isPointInInputRect,
+  normalizeTextSelection,
+  type InputRect,
+  type TextSelectionRange,
+} from './TextInput.js';
+
+function selectionColumns(
+  line: VisualLine,
+  selection: { start: number; end: number } | null,
+): { start: number; end: number } {
+  if (!selection) {
+    return { start: 0, end: 0 };
+  }
+  const relativeStart = Math.max(0, Math.min(line.text.length, selection.start - line.startOffset));
+  const relativeEnd = Math.max(0, Math.min(line.text.length, selection.end - line.startOffset));
+  if (relativeEnd <= relativeStart) {
+    return { start: 0, end: 0 };
+  }
+  return {
+    start: Array.from(line.text.slice(0, relativeStart)).length,
+    end: Array.from(line.text.slice(0, relativeEnd)).length,
+  };
+}
+
+function renderContent(
+  text: string,
+  selectionStart: number,
+  selectionEnd: number,
+  cursorCol: number | null,
+): React.ReactNode[] {
+  if (text.length === 0 && cursorCol === null) {
+    return [' '];
+  }
+  const chars = Array.from(text);
+  const total = cursorCol === null ? chars.length : Math.max(chars.length, cursorCol + 1);
+  const nodes: React.ReactNode[] = [];
+  let index = 0;
+  while (index < total) {
+    const isCursor = cursorCol === index;
+    const isSelected = index >= selectionStart && index < selectionEnd;
+    let end = index + 1;
+    if (!isCursor) {
+      while (end < total) {
+        const nextCursor = cursorCol === end;
+        const nextSelected = end >= selectionStart && end < selectionEnd;
+        if (nextCursor || nextSelected !== isSelected) {
+          break;
+        }
+        end++;
+      }
+    }
+    const chunk = chars.slice(index, end).join('') || ' ';
+    if (isCursor) {
+      nodes.push(
+        <Text key={`cursor-${index}`} inverse>
+          {chunk}
+        </Text>,
+      );
+    } else if (isSelected) {
+      nodes.push(
+        <Text key={`selection-${index}`} backgroundColor="blue" color="white">
+          {chunk}
+        </Text>,
+      );
+    } else {
+      nodes.push(chunk);
+    }
+    index = end;
+  }
+  return nodes;
+}
 
 export interface MultilineTextInputProps {
   value: string;
@@ -44,10 +122,23 @@ export function MultilineTextInput({
   const normalizedValue = normalizeNewlines(value);
   const [cursorOffset, setCursorOffset] = useState(normalizedValue.length);
   const [scrollTop, setScrollTop] = useState(0);
+  const [selection, setSelection] = useState<TextSelectionRange | null>(null);
   const lastInternalValueRef = useRef(normalizedValue);
   const preferredColRef = useRef<number | null>(null);
   const lastScrollSeqRef = useRef(0);
   const lastClickSeqRef = useRef(0);
+  const boxRef = useRef<DOMElement | null>(null);
+  const instanceIdRef = useRef<symbol>(Symbol('MultilineTextInput'));
+  const selectionRef = useRef<TextSelectionRange | null>(null);
+  selectionRef.current = selection;
+  const valueRef = useRef(normalizedValue);
+  valueRef.current = normalizedValue;
+  const dragRef = useRef<{
+    anchor: number;
+    focus: number;
+    dragged: boolean;
+    rect: InputRect;
+  } | null>(null);
 
   const innerWidth = Math.max(8, width);
   const wrapWidth = Math.max(4, innerWidth - 1);
@@ -69,6 +160,8 @@ export function MultilineTextInput({
       lastInternalValueRef.current = normalizedValue;
       preferredColRef.current = null;
       setCursorOffset(normalizedValue.length);
+      setSelection(null);
+      dragRef.current = null;
       return;
     }
     if (cursorOffset > normalizedValue.length) {
@@ -104,6 +197,35 @@ export function MultilineTextInput({
     setCursorOffset(nextOffset);
   }, [clickRequest, scrollTop, visibleRows, visualLines]);
 
+  useEffect(() => {
+    const id = instanceIdRef.current;
+    if (!selection) {
+      setActiveTextSelection(id, null);
+      return;
+    }
+    const { start, end } = normalizeTextSelection(selection);
+    if (start >= end) {
+      setActiveTextSelection(id, null);
+      return;
+    }
+    setActiveTextSelection(id, () => {
+      const selected = valueRef.current.slice(start, end);
+      if (!selected) {
+        return false;
+      }
+      void copySelectionToClipboard(selected);
+      setSelection(null);
+      return true;
+    });
+  }, [selection, normalizedValue]);
+
+  useEffect(() => {
+    const id = instanceIdRef.current;
+    return () => {
+      setActiveTextSelection(id, null);
+    };
+  }, []);
+
   const effectiveScrollTop = Math.max(
     0,
     Math.min(scrollTop, Math.max(0, visualLines.length - visibleRows)),
@@ -129,6 +251,81 @@ export function MultilineTextInput({
     visualLines.length,
   ]);
 
+  const pointToOffset = (rect: InputRect, mouseX: number, mouseY: number): number => {
+    const localRow = Math.max(0, Math.min(visibleRows - 1, mouseY - (rect.y + 1)));
+    const localCol = Math.max(0, mouseX - (rect.x + 1));
+    return offsetAtVisualPosition(visualLines, effectiveScrollTop + localRow, localCol);
+  };
+
+  useMouse((evt) => {
+    if (evt.action === 'press' && evt.button === 0) {
+      if (!boxRef.current) {
+        return;
+      }
+      const rect = measureElement(boxRef.current);
+      if (!isPointInInputRect(rect, evt.x, evt.y)) {
+        dragRef.current = null;
+        if (selectionRef.current !== null) {
+          setSelection(null);
+        }
+        return;
+      }
+      const offset = pointToOffset(rect, evt.x, evt.y);
+      dragRef.current = { anchor: offset, focus: offset, dragged: false, rect };
+      preferredColRef.current = null;
+      setCursorOffset(offset);
+      if (selectionRef.current !== null) {
+        setSelection(null);
+      }
+      return;
+    }
+
+    if (evt.action === 'motion') {
+      const drag = dragRef.current;
+      if (!drag) {
+        return;
+      }
+      const rect = boxRef.current ? measureElement(boxRef.current) : drag.rect;
+      drag.rect = rect;
+      const focus = pointToOffset(rect, evt.x, evt.y);
+      if (focus !== drag.focus) {
+        drag.focus = focus;
+        if (focus !== drag.anchor) {
+          drag.dragged = true;
+        }
+        preferredColRef.current = null;
+        setCursorOffset(focus);
+        if (drag.dragged) {
+          setSelection(
+            focus === drag.anchor ? null : { anchor: drag.anchor, focus },
+          );
+        }
+      }
+      return;
+    }
+
+    if (evt.action === 'release' && evt.button === 0) {
+      const drag = dragRef.current;
+      if (!drag) {
+        return;
+      }
+      dragRef.current = null;
+      const rect = boxRef.current ? measureElement(boxRef.current) : drag.rect;
+      const focus = pointToOffset(rect, evt.x, evt.y);
+      setCursorOffset(focus);
+      setSelection(null);
+      if (drag.dragged) {
+        const { start, end } = normalizeTextSelection({ anchor: drag.anchor, focus });
+        if (start < end) {
+          const selected = valueRef.current.slice(start, end);
+          if (selected.length > 0) {
+            void copySelectionToClipboard(selected);
+          }
+        }
+      }
+    }
+  });
+
   const emitChange = (next: string, nextCursor: number) => {
     lastInternalValueRef.current = next;
     onChange(next);
@@ -141,7 +338,24 @@ export function MultilineTextInput({
         return;
       }
 
-      if (key.escape || key.tab || (key.ctrl && input === 'c')) {
+      if (key.escape || key.tab) {
+        return;
+      }
+
+      const lower = input.toLowerCase();
+      const isCopyShortcut =
+        (key.ctrl && input === 'c') ||
+        (key.meta && lower === 'c') ||
+        (key.super && lower === 'c') ||
+        (key.ctrl && (input === 'C' || (key.shift && lower === 'c') || lower === 'y'));
+      if (isCopyShortcut) {
+        if (selectionRef.current !== null) {
+          const { start, end } = normalizeTextSelection(selectionRef.current);
+          if (start < end) {
+            void copySelectionToClipboard(normalizedValue.slice(start, end));
+          }
+          setSelection(null);
+        }
         return;
       }
 
@@ -303,7 +517,13 @@ export function MultilineTextInput({
     const [firstChar = ' ', ...restChars] = Array.from(shownPlaceholder);
     const restPlaceholder = restChars.join('');
     return (
-      <Box flexDirection="column" width={innerWidth} height={visibleRows} overflow="hidden">
+      <Box
+        ref={boxRef}
+        flexDirection="column"
+        width={innerWidth}
+        height={visibleRows}
+        overflow="hidden"
+      >
         <Box key={0} width={innerWidth} height={1} flexShrink={0}>
           {focus ? (
             <Text wrap="truncate-end">
@@ -325,8 +545,16 @@ export function MultilineTextInput({
     );
   }
 
+  const normalizedSelection = selection ? normalizeTextSelection(selection) : null;
+
   return (
-    <Box flexDirection="column" width={innerWidth} height={visibleRows} overflow="hidden">
+    <Box
+      ref={boxRef}
+      flexDirection="column"
+      width={innerWidth}
+      height={visibleRows}
+      overflow="hidden"
+    >
       {Array.from({ length: visibleRows }, (_, idx) => {
         const rowIndex = effectiveScrollTop + idx;
         const line = visualLines[rowIndex];
@@ -339,25 +567,19 @@ export function MultilineTextInput({
         }
 
         const displayText = line.text.replace(/\t/g, ' ');
+        const { start, end } = selectionColumns(line, normalizedSelection);
         if (!focus || rowIndex !== cursorLoc.row) {
           return (
             <Box key={idx} width={innerWidth} height={1} flexShrink={0}>
-              <Text wrap="truncate-end">{displayText || ' '}</Text>
+              <Text wrap="truncate-end">{renderContent(displayText, start, end, null)}</Text>
             </Box>
           );
         }
 
-        const cps = Array.from(displayText);
-        const before = cps.slice(0, cursorLoc.col).join('');
-        const cursorChar = cps[cursorLoc.col] ?? ' ';
-        const after = cps.slice(cursorLoc.col + 1).join('');
-
         return (
           <Box key={idx} width={innerWidth} height={1} flexShrink={0}>
             <Text wrap="truncate-end">
-              {before}
-              <Text inverse>{cursorChar}</Text>
-              {after}
+              {renderContent(displayText, start, end, cursorLoc.col)}
             </Text>
           </Box>
         );
