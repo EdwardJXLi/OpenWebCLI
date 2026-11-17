@@ -7,6 +7,8 @@ import { TextInput } from './TextInput.js';
 
 export type SidebarFilter = 'all' | 'pinned' | 'archived';
 
+const FOLDER_CHAT_PAGE_SIZE = 10;
+
 const SIDEBAR_HELP_TOKENS = [
   '↑↓:pick',
   '⏎:open',
@@ -53,6 +55,7 @@ function wrapTokens(tokens: string[], maxWidth: number, maxLines = Number.POSITI
 type SidebarRow =
   | { kind: 'new_chat'; id: string }
   | { kind: 'new_folder_chat'; id: string; folder: FolderItem; depth: number }
+  | { kind: 'show_more'; id: string; folderId: string; depth: number }
   | { kind: 'spacer'; id: string }
   | { kind: 'section'; id: string; label: string; depth?: number; muted?: boolean }
   | {
@@ -134,6 +137,7 @@ export function Sidebar({
   const lastMouseSeqRef = useRef(externalMouse?.seq);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
+  const [visibleFolderChatCounts, setVisibleFolderChatCounts] = useState<Record<string, number>>({});
   const [searching, setSearching] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -155,6 +159,15 @@ export function Sidebar({
       setConfirmDelete(null);
     }
   }, [focused]);
+
+  useEffect(() => {
+    const expandedIds = new Set(folders.filter(folder => folder.is_expanded).map(folder => folder.id));
+    setVisibleFolderChatCounts((prev) => {
+      const entries = Object.entries(prev);
+      const retained = entries.filter(([id]) => expandedIds.has(id));
+      return retained.length === entries.length ? prev : Object.fromEntries(retained);
+    });
+  }, [folders]);
 
   const rows = useMemo<SidebarRow[]>(() => {
     const newChatRow: SidebarRow = { kind: 'new_chat', id: 'action:new_chat' };
@@ -244,7 +257,12 @@ export function Sidebar({
             depth: depth + 1,
           });
           appendFolderTree(folder.id, depth + 1);
+          const visibleChatCount = visibleFolderChatCounts[folder.id] ?? FOLDER_CHAT_PAGE_SIZE;
+          let remaining = visibleChatCount;
           for (const group of groupChatsByDate(chatsInFolder)) {
+            if (remaining === 0) break;
+            const visibleChats = group.chats.slice(0, remaining);
+            remaining -= visibleChats.length;
             out.push({
               kind: 'section',
               id: `sec:fchats:${folder.id}:${group.key}`,
@@ -252,7 +270,7 @@ export function Sidebar({
               depth: depth + 1,
               muted: true,
             });
-            for (const chat of group.chats) {
+            for (const chat of visibleChats) {
               out.push({
                 kind: 'chat',
                 id: `fchat:${folder.id}:${chat.id}`,
@@ -260,6 +278,14 @@ export function Sidebar({
                 depth: depth + 1,
               });
             }
+          }
+          if (chatsInFolder.length > visibleChatCount) {
+            out.push({
+              kind: 'show_more',
+              id: `fmore:${folder.id}`,
+              folderId: folder.id,
+              depth: depth + 1,
+            });
           }
         }
       }
@@ -293,7 +319,7 @@ export function Sidebar({
     }
 
     return out;
-  }, [filter, searchQuery, pinnedChats, archivedChats, folders, folderChats, rootChats]);
+  }, [filter, searchQuery, pinnedChats, archivedChats, folders, folderChats, rootChats, visibleFolderChatCounts]);
 
   const selectableIndices = useMemo(
     () =>
@@ -352,6 +378,13 @@ export function Sidebar({
     ensureVisible(nextIdx);
   };
 
+  const showMoreFolderChats = (folderId: string) => {
+    setVisibleFolderChatCounts((prev) => ({
+      ...prev,
+      [folderId]: (prev[folderId] ?? FOLDER_CHAT_PAGE_SIZE) + FOLDER_CHAT_PAGE_SIZE,
+    }));
+  };
+
   useEffect(() => {
     if (!externalMouse || externalMouse.seq === 0 || externalMouse.seq === lastMouseSeqRef.current) return;
     lastMouseSeqRef.current = externalMouse.seq;
@@ -402,6 +435,8 @@ export function Sidebar({
           onNewChat(target.folder.id);
         } else if (target.kind === 'folder') {
           onToggleFolder(target.folder);
+        } else if (target.kind === 'show_more') {
+          showMoreFolderChats(target.folderId);
         } else if (target.kind === 'chat') {
           onSelectChat(target.chat.id);
         }
@@ -476,6 +511,8 @@ export function Sidebar({
           onNewChat(selectedRow.folder.id);
         } else if (selectedRow.kind === 'folder') {
           onToggleFolder(selectedRow.folder);
+        } else if (selectedRow.kind === 'show_more') {
+          showMoreFolderChats(selectedRow.folderId);
         } else if (selectedRow.kind === 'chat') {
           onSelectChat(selectedRow.chat.id);
         }
@@ -680,6 +717,15 @@ export function Sidebar({
                   wrap="truncate-end"
                 >
                   {indent}+ New Chat
+                </Text>
+              );
+            }
+
+            if (row.kind === 'show_more') {
+              const indent = '  '.repeat(row.depth + 1);
+              return (
+                <Text key={row.id} inverse={isSelected} color={isSelected ? 'whiteBright' : 'gray'} wrap="truncate-end">
+                  {indent}Show more
                 </Text>
               );
             }
