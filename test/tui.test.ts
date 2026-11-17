@@ -111,6 +111,132 @@ it('keeps tools visible and selectable in the standard terminal modal size', asy
   }
 });
 
+it('moves keyboard source selection even when the entire list fits on screen', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
+  const messages = getActiveBranch(turn.chat);
+  messages[1]!.content = 'Answer';
+  messages[1]!.sources = Array.from({ length: 3 }, (_, i) => ({
+    source: { name: `Source ${i + 1}`, url: `https://example.com/${i + 1}` },
+  }));
+  const opened: string[] = [];
+  const terminal = await renderTerminal(React.createElement(ChatView, {
+    chatKey: 'visible-sources', chat: turn.chat, messages,
+    isStreaming: false, focused: true, width: 80, height: 20,
+    onEditUserMessage: () => {}, onRegenerateMessage: () => {}, onSwitchBranch: () => {}, onCopyMessage: () => {},
+    onOpenUrl: (url) => { opened.push(url); },
+  }));
+  const expectSelected = async (key: string, expected: string) => {
+    terminal.clearOutput();
+    await terminal.input(key);
+    const highlights = [...terminal.output().matchAll(/\x1b\[7m([\s\S]*?)\x1b\[(?:27|0)m/g)]
+      .map((match) => stripVTControlCharacters(match[1]!)).filter((text) => text.startsWith('Source'));
+    assert.deepEqual(highlights, [expected]);
+  };
+  try {
+    await expectSelected('s', 'Source 1');
+    await expectSelected('\x1b[B', 'Source 2');
+    await terminal.input('\r');
+    await expectSelected('\x1b[B', 'Source 3');
+    await terminal.input('\x1b[B');
+    await terminal.input('\r');
+    await expectSelected('\x1b[A', 'Source 2');
+    await terminal.input('\r');
+    assert.deepEqual(opened, ['https://example.com/2', 'https://example.com/3', 'https://example.com/2']);
+    await terminal.input('s');
+    await terminal.input('\r');
+    assert.equal(opened.length, 3);
+  } finally {
+    terminal.close();
+  }
+});
+
+it('scrolls only expanded sources with arrow keys and restores message navigation on collapse', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
+  const messages = getActiveBranch(turn.chat);
+  messages[1]!.content = 'Answer with sources';
+  messages[1]!.sources = Array.from({ length: 18 }, (_, i) => ({
+    source: { name: `Source ${String(i + 1).padStart(2, '0')}${i === 0 ? ' long title'.repeat(12) : ''}`, url: `https://example.com/${i}` },
+  }));
+  const copied: string[] = [];
+  const terminal = await renderTerminal(React.createElement(ChatView, {
+    chatKey: 'source-scroll', chat: turn.chat, messages,
+    isStreaming: false, focused: true, width: 80, height: 12,
+    onEditUserMessage: () => {}, onRegenerateMessage: () => {}, onSwitchBranch: () => {},
+    onCopyMessage: (text) => { copied.push(text); },
+  }));
+  let frame = stripVTControlCharacters(terminal.output()).split('\n').slice(-12).join('\n');
+  const input = async (key: string) => {
+    terminal.clearOutput();
+    await terminal.input(key);
+    if (terminal.output()) frame = stripVTControlCharacters(terminal.output()).split('\n').slice(-12).join('\n');
+  };
+  try {
+    await input('s');
+    assert.ok(frame.includes('Source 01'));
+    assert.ok(frame.includes('↑/↓:sources'));
+    const top = frame;
+    await input('\x1b[A');
+    assert.equal(frame, top);
+    await input('\x1b[B');
+    assert.notEqual(frame, top);
+    for (let i = 0; i < 25; i++) await input('\x1b[B');
+    assert.ok(frame.includes('Source 18'));
+    const bottom = frame;
+    await input('\x1b[B');
+    assert.equal(frame, bottom);
+    await input('y');
+    assert.deepEqual(copied, ['Answer with sources']);
+    for (let i = 0; i < 25; i++) await input('\x1b[A');
+    assert.ok(frame.includes('Source 01'));
+    await input('y');
+    assert.deepEqual(copied, ['Answer with sources', 'Answer with sources']);
+    await input('s');
+    assert.ok(frame.includes('Answer with sources'));
+    assert.ok(frame.includes('↑/↓:msg'));
+    await input('\x1b[A');
+    await input('y');
+    assert.equal(copied.at(-1), 'Question');
+  } finally {
+    terminal.close();
+  }
+});
+
+it('keeps short source lists selected and releases source navigation when focus or chat changes', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
+  const messages = getActiveBranch(turn.chat);
+  messages[1]!.content = 'Answer';
+  messages[1]!.sources = [{ source: { name: 'Source' } }];
+  const copied: string[] = [];
+  const props = {
+    chatKey: 'short-sources', chat: turn.chat, messages,
+    isStreaming: false, focused: true, width: 80, height: 20,
+    onEditUserMessage: () => {}, onRegenerateMessage: () => {}, onSwitchBranch: () => {},
+    onCopyMessage: (text: string) => { copied.push(text); },
+  };
+  const terminal = await renderTerminal(React.createElement(ChatView, props));
+  try {
+    await terminal.input('s');
+    await terminal.input('\x1b[A');
+    await terminal.input('\x1b[B');
+    await terminal.input('y');
+    assert.deepEqual(copied, ['Answer']);
+    await terminal.rerender(React.createElement(ChatView, { ...props, focused: false }));
+    await terminal.rerender(React.createElement(ChatView, props));
+    await terminal.input('\x1b[A');
+    await terminal.input('y');
+    assert.equal(copied.at(-1), 'Question');
+    await terminal.input('\x1b[B');
+    await terminal.input('s');
+    await terminal.input('s');
+    await terminal.rerender(React.createElement(ChatView, { ...props, chatKey: 'another-chat' }));
+    await terminal.input('\x1b[A');
+    await terminal.input('y');
+    assert.equal(copied.at(-1), 'Question');
+  } finally {
+    terminal.close();
+  }
+});
+
 it('highlights and activates each branch arrow independently', async () => {
   const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
   const regenerated = createRegenerateBranch(turn.chat, turn.assistantMessageId, 'model');

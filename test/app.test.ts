@@ -5,9 +5,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
 import { App } from '../src/tui/App.js';
 import { OpenWebUIClient } from '../src/api/client.js';
-import { createEmptyChat } from '../src/api/chatTree.js';
+import { appendUserAndAssistant, createEmptyChat } from '../src/api/chatTree.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import type { ChatObject, ChatResponse, SessionUser, ChatCompletionRequest } from '../src/api/types.js';
 import { renderTerminal } from './terminal.js';
@@ -62,6 +63,37 @@ async function waitForTerminal(terminal: Awaited<ReturnType<typeof renderApp>>, 
   }
   assert.ok(condition(), 'Terminal did not reach the expected state');
 }
+
+it('navigates visible sources through the app keyboard focus path', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
+  const assistant = turn.chat.history.messages[turn.assistantMessageId]!;
+  assistant.content = 'Answer';
+  assistant.sources = Array.from({ length: 3 }, (_, i) => ({ source: { name: `Source ${i + 1}` } }));
+  const { client, saved } = mockClient();
+  saved.set('A', chatRecord('A', turn.chat));
+  const terminal = await renderApp(client, 'A');
+  const expectSelected = async (key: string, expected: string) => {
+    terminal.clearOutput();
+    await terminal.input(key);
+    const highlights = [...terminal.output().matchAll(/\x1b\[7m([\s\S]*?)\x1b\[(?:27|0)m/g)]
+      .map((match) => stripVTControlCharacters(match[1]!)).filter((text) => text.startsWith('Source'));
+    assert.deepEqual(highlights, [expected]);
+  };
+  try {
+    await terminal.input('\x1b[Z');
+    await expectSelected('s', 'Source 1');
+    await expectSelected('\x1b[B', 'Source 2');
+    await expectSelected('\x1b[A', 'Source 1');
+    terminal.clearOutput();
+    await terminal.input('s');
+    assert.ok(terminal.output().includes('↑/↓:msg'));
+    await terminal.input('\x1b[A');
+    await terminal.input('e');
+    assert.ok(terminal.output().includes('Edit: Question'));
+  } finally {
+    terminal.close();
+  }
+});
 
 for (const temporary of [false, true]) {
   it(`sends an uploaded image only with its original turn in ${temporary ? 'temporary' : 'saved'} chat`, async () => {
