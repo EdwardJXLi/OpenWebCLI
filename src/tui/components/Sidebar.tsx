@@ -661,7 +661,7 @@ export function Sidebar({
                   key={row.id}
                   color={row.muted ? 'gray' : secColor}
                   bold={!row.muted}
-                  dimColor={!focused}
+                  dimColor={row.muted && !focused}
                   wrap="truncate-end"
                 >
                   {`${indent}─ ${row.label} ─`}
@@ -752,7 +752,7 @@ export function Sidebar({
               <Text
                 key={row.id}
                 inverse={isSelected}
-                color={isActive ? 'cyan' : row.pinned ? 'yellow' : undefined}
+                color={isActive ? 'cyan' : row.pinned ? 'yellow' : 'whiteBright'}
                 bold={isActive}
                 wrap="truncate-end"
               >
