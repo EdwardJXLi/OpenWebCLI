@@ -54,6 +54,39 @@ describe('resolveCtrlCAction', () => {
     );
   });
 
+  it('cancels active generation before focusing composer, clearing input, or exiting', () => {
+    assert.equal(
+      resolveCtrlCAction({
+        hasModal: false,
+        isStreaming: true,
+        focus: 'composer',
+        composerValue: '',
+        ctrlCPending: true,
+      }),
+      'cancel_generation',
+    );
+    assert.equal(
+      resolveCtrlCAction({
+        hasModal: false,
+        isStreaming: true,
+        focus: 'chat',
+        composerValue: 'queued draft',
+        ctrlCPending: false,
+      }),
+      'cancel_generation',
+    );
+    assert.equal(
+      resolveCtrlCAction({
+        hasModal: true,
+        isStreaming: true,
+        focus: 'composer',
+        composerValue: '',
+        ctrlCPending: false,
+      }),
+      'close_modal',
+    );
+  });
+
   it('requires two Ctrl+C presses on an empty focused composer to exit', () => {
     assert.equal(
       resolveCtrlCAction({

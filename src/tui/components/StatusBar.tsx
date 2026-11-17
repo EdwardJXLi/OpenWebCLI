@@ -9,7 +9,6 @@ export interface StatusBarProps {
   modelId?: string;
   chatTitle: string;
   folderName?: string;
-  isStreaming: boolean;
   features: ChatFeatures;
   attachments: ChatAttachment[];
   selectedToolCount: number;
@@ -27,7 +26,6 @@ export function StatusBar({
   modelId,
   chatTitle,
   folderName,
-  isStreaming,
   features,
   attachments,
   selectedToolCount,
@@ -57,7 +55,7 @@ export function StatusBar({
   return (
     <Box
       borderStyle="single"
-      borderColor={isStreaming ? 'yellow' : 'cyan'}
+      borderColor="cyan"
       paddingX={1}
       justifyContent="space-between"
       width={width}
@@ -84,12 +82,6 @@ export function StatusBar({
           <Text color="white" bold>
             {clippedTitle}
           </Text>
-          {isStreaming && (
-            <Text color="yellow" bold>
-              {' '}
-              ● streaming
-            </Text>
-          )}
         </Text>
       </Box>
       <Box width={rightBudget} justifyContent="flex-end" height={1}>

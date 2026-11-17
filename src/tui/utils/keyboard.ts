@@ -2,6 +2,7 @@ export type FocusPane = 'composer' | 'sidebar' | 'chat';
 
 export type CtrlCAction =
   | 'close_modal'
+  | 'cancel_generation'
   | 'focus_composer'
   | 'clear_composer'
   | 'arm_exit'
@@ -9,6 +10,7 @@ export type CtrlCAction =
 
 export interface CtrlCState {
   hasModal: boolean;
+  isStreaming?: boolean;
   focus: FocusPane;
   composerValue: string;
   ctrlCPending: boolean;
@@ -17,6 +19,9 @@ export interface CtrlCState {
 export function resolveCtrlCAction(state: CtrlCState): CtrlCAction {
   if (state.hasModal) {
     return 'close_modal';
+  }
+  if (state.isStreaming) {
+    return 'cancel_generation';
   }
   if (state.focus !== 'composer') {
     return 'focus_composer';

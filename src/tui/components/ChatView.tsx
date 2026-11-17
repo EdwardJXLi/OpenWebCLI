@@ -37,8 +37,11 @@ export interface RenderedLine {
   traceKey?: string;
   traceOpen?: boolean;
   branchNav?: { messageId: string; startCol: number; endCol: number };
+  hasSpinner?: boolean;
 }
 
+const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
+const SPINNER_INTERVAL_MS = 100;
 const FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function resolveSourceUrl(source: ChatSource | undefined, serverUrl?: string): string {
@@ -241,6 +244,7 @@ export function ChatView({
   const [selection, setSelection] = useState<TextSelection | null>(null);
   const [expandedSources, setExpandedSources] = useState<Set<string>>(new Set());
   const [traceOverrides, setTraceOverrides] = useState<Map<string, boolean>>(new Map());
+  const [spinnerIdx, setSpinnerIdx] = useState(0);
   const lastLoadedKeyRef = useRef<string>('');
   const onOpenUrlRef = useRef(onOpenUrl);
   onOpenUrlRef.current = onOpenUrl;
@@ -264,6 +268,19 @@ export function ChatView({
   const selectedMsg = messages[safeMsgIdx];
   const innerWidth = Math.max(24, width - 4);
   const contentWidth = Math.max(20, innerWidth - 4);
+
+  useEffect(() => {
+    if (!isStreaming) {
+      setSpinnerIdx(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setSpinnerIdx((prev) => (prev + 1) % SPINNER_FRAMES.length);
+    }, SPINNER_INTERVAL_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [isStreaming]);
 
   useEffect(() => {
     if (!focused) {
@@ -358,6 +375,7 @@ export function ChatView({
       const timeStyled = timeLabel ? chalk.dim(timeLabel) : '';
 
       const branchStartCol = displayWidth(`${prefixStyled}${tagStyled}`);
+      const isGeneratingMsg = isStreaming && idx === messages.length - 1 && isAssistant;
       lines.push({
         key: `${msg.id}:hdr`,
         msgIdx: idx,
@@ -368,6 +386,7 @@ export function ChatView({
               endCol: branchStartCol + branchLabel.length,
             }
           : undefined,
+        hasSpinner: isGeneratingMsg && !isSelected,
         ansi: `${prefixStyled}${tagStyled}${branchStyled}${ruleStyled}${timeStyled}`,
       });
 
@@ -532,12 +551,22 @@ export function ChatView({
             ansi: `${bodyGutter}${mdLine.text}`,
           });
         });
+        if (isStreaming && idx === messages.length - 1) {
+          lines.push({
+            key: `${msg.id}:gen`,
+            msgIdx: idx,
+            gutterCols: 4,
+            hasSpinner: true,
+            ansi: `${roleChalk.dim('  │ ')}${roleChalk.bold('◆')}`,
+          });
+        }
       } else if (isStreaming && idx === messages.length - 1) {
         lines.push({
           key: `${msg.id}:cursor`,
           msgIdx: idx,
           gutterCols: 4,
-          ansi: chalk.yellow.bold('  │ ▌'),
+          hasSpinner: true,
+          ansi: `${roleChalk.dim('  │ ')}${roleChalk.bold('◆')}`,
         });
       }
 
@@ -1069,8 +1098,10 @@ export function ChatView({
     { isActive: focused || allowArrowScroll },
   );
 
+  const spinnerChar = SPINNER_FRAMES[spinnerIdx] ?? SPINNER_FRAMES[0];
   const scrollBadge = clampedOffset > 0 ? ` ↑${clampedOffset}` : '';
-  const footerBudget = Math.max(12, innerWidth - scrollBadge.length - 1);
+  const streamBadgeWidth = isStreaming ? (clampedOffset > 0 ? 2 : 1) : 0;
+  const footerBudget = Math.max(12, innerWidth - scrollBadge.length - streamBadgeWidth - 1);
   const footerText = !focused
     ? '↑/↓:scroll  Tab:focus chat'
     : footerBudget >= 70
@@ -1093,6 +1124,9 @@ export function ChatView({
       <Box flexDirection="column" flexGrow={1} height={viewportHeight}>
         {visibleLines.map((line, visIdx) => {
           let displayAnsi = line.ansi;
+          if (isStreaming && line.hasSpinner) {
+            displayAnsi = displayAnsi.replace('◆', spinnerChar);
+          }
           if (hoveredLink !== null && hoveredLink.lineKey === line.key) {
             displayAnsi = highlightAnsiSpan(displayAnsi, hoveredLink.startCol, hoveredLink.endCol);
           }
@@ -1147,10 +1181,15 @@ export function ChatView({
               {footerText}
             </Text>
           </Box>
-          {clampedOffset > 0 && (
-            <Text color="yellow" bold>
-              {scrollBadge}
-            </Text>
+          {(isStreaming || clampedOffset > 0) && (
+            <Box flexShrink={0} height={1}>
+              {isStreaming && <Text color="cyan">{spinnerChar}</Text>}
+              {clampedOffset > 0 && (
+                <Text color="yellow" bold>
+                  {scrollBadge}
+                </Text>
+              )}
+            </Box>
           )}
         </Box>
       )}

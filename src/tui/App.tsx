@@ -46,6 +46,7 @@ import {
   getComposerHeight,
   isTypingSlashCommand,
   resolveSlashTabCompletion,
+  type QueuedMessage,
   type SlashCompletionState,
 } from './components/Composer.js';
 import { Sidebar, type SidebarFilter } from './components/Sidebar.js';
@@ -93,6 +94,8 @@ export interface AppProps {
 
 const DEFAULT_TOOLTIP =
   'Ctrl+K: commands  Ctrl+M: models  Ctrl+B: sidebar  Ctrl+N: new chat';
+const STREAMING_TOOLTIP =
+  'Ctrl+C / Esc: cancel generation  Enter: queue message';
 
 const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'new_chat', label: 'New Chat', shortcut: 'Ctrl+N' },
@@ -159,6 +162,7 @@ export function App({
 
   const [composerValue, setComposerValue] = useState('');
   const [slashCompletion, setSlashCompletion] = useState<SlashCompletionState | null>(null);
+  const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [ctrlCPending, setCtrlCPending] = useState(false);
@@ -175,6 +179,25 @@ export function App({
 
   const abortRef = useRef<AbortController | null>(null);
   const draftSeqRef = useRef(0);
+  const streamingRef = useRef(false);
+  const generationRunIdRef = useRef(0);
+  const shouldDrainQueueRef = useRef(false);
+  const queuedMessagesRef = useRef<QueuedMessage[]>([]);
+  const activeChatIdRef = useRef(activeChatId);
+  activeChatIdRef.current = activeChatId;
+  const composerValueRef = useRef(composerValue);
+  composerValueRef.current = composerValue;
+
+  const enqueueMessage = useCallback((item: QueuedMessage) => {
+    const next = [...queuedMessagesRef.current, item];
+    queuedMessagesRef.current = next;
+    setQueuedMessages(next);
+  }, []);
+
+  const clearQueue = useCallback(() => {
+    queuedMessagesRef.current = [];
+    setQueuedMessages([]);
+  }, []);
 
   const clearCtrlCPending = useCallback(() => {
     setCtrlCPending(false);
@@ -456,8 +479,23 @@ export function App({
     void refreshSidebar();
   }, [refreshSidebar]);
 
+  const abortActiveGeneration = useCallback(() => {
+    generationRunIdRef.current += 1;
+    shouldDrainQueueRef.current = false;
+    const wasActive = streamingRef.current || abortRef.current !== null;
+    streamingRef.current = false;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (wasActive && activeChatIdRef.current) {
+      void client.stopChatTasks(activeChatIdRef.current).catch(() => {});
+    }
+    setIsStreaming(false);
+    clearQueue();
+  }, [client, clearQueue]);
+
   const loadChat = useCallback(
     async (chatId: string) => {
+      abortActiveGeneration();
       draftSeqRef.current += 1;
       try {
         const res = await client.getChat(chatId);
@@ -519,11 +557,13 @@ export function App({
       user,
       tools,
       applyDefaultsForModel,
+      abortActiveGeneration,
     ],
   );
 
   const startNewChat = useCallback(
     (folderId?: string) => {
+      abortActiveGeneration();
       const reqSeq = ++draftSeqRef.current;
       const targetFolder = folderId
         ? folders.find((folder) => folder.id === folderId)
@@ -613,18 +653,40 @@ export function App({
       folders,
       applyDefaultsForModel,
       flashNotice,
+      abortActiveGeneration,
     ],
   );
 
   const stopGeneration = useCallback(() => {
+    generationRunIdRef.current += 1;
+    shouldDrainQueueRef.current = false;
+    streamingRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
-    if (activeChatId) {
-      void client.stopChatTasks(activeChatId).catch(() => {});
+    if (activeChatIdRef.current) {
+      void client.stopChatTasks(activeChatIdRef.current).catch(() => {});
     }
     setIsStreaming(false);
-    flashNotice('Generation stopped');
-  }, [activeChatId, client, flashNotice]);
+    setChatObj((prev) => {
+      const currentId = prev.history.currentId;
+      if (!currentId || prev.history.messages[currentId]?.done) {
+        return prev;
+      }
+      return updateMessageNode(prev, currentId, { done: true });
+    });
+    const pending = queuedMessagesRef.current;
+    if (pending.length > 0) {
+      clearQueue();
+      if (composerValueRef.current.trim().length === 0) {
+        setComposerValue(pending.map((item) => item.text).join(' '));
+        flashNotice('Generation cancelled; restored queued message to input');
+      } else {
+        flashNotice(`Generation cancelled (cleared ${pending.length} queued)`);
+      }
+    } else {
+      flashNotice('Generation cancelled');
+    }
+  }, [client, clearQueue, flashNotice]);
 
   const exportActiveChat = useCallback(
     async (targetPath?: string) => {
@@ -641,6 +703,7 @@ export function App({
   );
 
   const handleLogout = useCallback(async () => {
+    abortActiveGeneration();
     await client.signout().catch(() => {});
     const cfg = await loadConfig().catch(() => null);
     if (cfg?.profiles[connection.profileName]) {
@@ -651,7 +714,7 @@ export function App({
     } else {
       exit();
     }
-  }, [client, connection.profileName, onSwitchAccount, exit]);
+  }, [abortActiveGeneration, client, connection.profileName, onSwitchAccount, exit]);
 
   const runCompletionOnChat = useCallback(
     async (
@@ -659,24 +722,34 @@ export function App({
       existingChatId: string | undefined,
       assistantMessageId: string,
       modelId: string,
+      msgAttachments?: ChatAttachment[],
     ) => {
+      const runId = ++generationRunIdRef.current;
+      shouldDrainQueueRef.current = false;
+      streamingRef.current = true;
       setIsStreaming(true);
       const controller = new AbortController();
       abortRef.current = controller;
 
       let workingChat = nextChat;
       let persistedChatId = existingChatId;
+      let hadStreamError = false;
+      const effectiveAttachments = msgAttachments ?? attachments;
 
       try {
         if (!persistedChatId) {
           const created = await client.createChat(workingChat, {
             folder_id: activeFolderId,
           });
+          if (generationRunIdRef.current !== runId) {
+            return;
+          }
           if (activeFolderId && created.folder_id !== activeFolderId) {
             await client.moveChatToFolder(created.id, activeFolderId).catch(() => {});
           }
           persistedChatId = created.id;
           workingChat = { ...workingChat, id: created.id };
+          activeChatIdRef.current = created.id;
           setActiveChatId(created.id);
         }
 
@@ -723,7 +796,7 @@ export function App({
             session_id: `owcli-${crypto.randomUUID()}`,
             params: effectiveParams,
             features: effectiveFeatures,
-            files: attachments.length > 0 ? attachments : undefined,
+            files: effectiveAttachments.length > 0 ? effectiveAttachments : undefined,
             tool_ids: effectiveToolIds.length > 0 ? effectiveToolIds : undefined,
             filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
             skill_ids: selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
@@ -734,9 +807,15 @@ export function App({
           {
             signal: controller.signal,
             onChatUpdate: (updated) => {
+              if (generationRunIdRef.current !== runId) {
+                return;
+              }
               setChatObj(normalizeChatObject(updated.chat));
             },
             onStreamEvent: (evt) => {
+              if (generationRunIdRef.current !== runId) {
+                return;
+              }
               if (evt.type === 'delta') {
                 content += evt.content;
                 workingChat = updateMessageNode(workingChat, assistantMessageId, { content });
@@ -763,6 +842,7 @@ export function App({
               } else if (evt.type === 'usage') {
                 usage = evt.usage as Record<string, number>;
               } else if (evt.type === 'error') {
+                hadStreamError = true;
                 workingChat = updateMessageNode(workingChat, assistantMessageId, {
                   error: { content: evt.message },
                   done: true,
@@ -774,8 +854,16 @@ export function App({
           },
         );
 
+        if (generationRunIdRef.current !== runId) {
+          return;
+        }
+
         if (result.mode === 'persisted') {
-          setChatObj(normalizeChatObject(result.chat.chat));
+          const normalized = normalizeChatObject(result.chat.chat);
+          if (normalized.history.messages[assistantMessageId]?.error) {
+            hadStreamError = true;
+          }
+          setChatObj(normalized);
           void refreshSidebar();
         } else {
           workingChat = updateMessageNode(workingChat, assistantMessageId, {
@@ -791,8 +879,25 @@ export function App({
             void refreshSidebar();
           }
         }
+
+        if (!hadStreamError && !controller.signal.aborted && generationRunIdRef.current === runId) {
+          shouldDrainQueueRef.current = true;
+        } else if (hadStreamError && generationRunIdRef.current === runId) {
+          shouldDrainQueueRef.current = false;
+          const pending = queuedMessagesRef.current;
+          if (pending.length > 0) {
+            clearQueue();
+            if (composerValueRef.current.trim().length === 0) {
+              setComposerValue(pending.map((item) => item.text).join(' '));
+            }
+          }
+        }
       } catch (err) {
+        if (generationRunIdRef.current !== runId) {
+          return;
+        }
         if ((err as Error).name !== 'AbortError') {
+          shouldDrainQueueRef.current = false;
           const message =
             err instanceof ApiError
               ? `${err.status}: ${err.detail}`
@@ -804,11 +909,21 @@ export function App({
             done: true,
           });
           setChatObj(workingChat);
+          const pending = queuedMessagesRef.current;
+          if (pending.length > 0) {
+            clearQueue();
+            if (composerValueRef.current.trim().length === 0) {
+              setComposerValue(pending.map((item) => item.text).join(' '));
+            }
+          }
           flashNotice(message);
         }
       } finally {
-        abortRef.current = null;
-        setIsStreaming(false);
+        if (generationRunIdRef.current === runId) {
+          abortRef.current = null;
+          streamingRef.current = false;
+          setIsStreaming(false);
+        }
       }
     },
     [
@@ -828,6 +943,7 @@ export function App({
       selectedSkillIds,
       flashNotice,
       refreshSidebar,
+      clearQueue,
     ],
   );
 
@@ -875,12 +991,91 @@ export function App({
           void exportActiveChat();
           break;
         case 'quit':
+          abortActiveGeneration();
           exit();
           break;
       }
     },
-    [startNewChat, exportActiveChat, exit],
+    [startNewChat, exportActiveChat, exit, abortActiveGeneration, handleLogout],
   );
+
+  const resolveActiveModelId = useCallback((): string | undefined => {
+    return (
+      selectedModelId ??
+      resolveDefaultModelId({
+        folder: activeFolderId
+          ? folders.find((f) => f.id === activeFolderId)
+          : undefined,
+        userSettings,
+        serverConfig,
+        models,
+        fallbackModelId: connection.defaultModel,
+      })
+    );
+  }, [
+    selectedModelId,
+    activeFolderId,
+    folders,
+    userSettings,
+    serverConfig,
+    models,
+    connection.defaultModel,
+  ]);
+
+  const dispatchUserMessage = useCallback(
+    async (text: string, msgAttachments?: ChatAttachment[]) => {
+      const modelId = resolveActiveModelId();
+      if (!modelId) {
+        flashNotice('No model selected or available. Press Ctrl+P to pick or refresh models.');
+        return;
+      }
+      draftSeqRef.current += 1;
+
+      const modelMeta = models.find((m) => m.id === modelId);
+      const isFirstTurn = getActiveBranch(chatObj).length === 0;
+      const baseChat = isFirstTurn
+        ? { ...chatObj, title: text.slice(0, 60), system: systemPrompt || undefined }
+        : chatObj;
+      const filesForMsg = msgAttachments ?? (attachments.length > 0 ? attachments : undefined);
+
+      const appended = appendUserAndAssistant(baseChat, text, modelId, {
+        modelName: modelMeta?.name ?? modelId,
+        files: filesForMsg && filesForMsg.length > 0 ? filesForMsg : undefined,
+      });
+
+      setChatObj(appended.chat);
+      await runCompletionOnChat(
+        appended.chat,
+        activeChatId,
+        appended.assistantMessageId,
+        modelId,
+        filesForMsg,
+      );
+    },
+    [
+      resolveActiveModelId,
+      flashNotice,
+      models,
+      chatObj,
+      systemPrompt,
+      attachments,
+      runCompletionOnChat,
+      activeChatId,
+    ],
+  );
+
+  useEffect(() => {
+    if (isStreaming || !shouldDrainQueueRef.current || queuedMessagesRef.current.length === 0) {
+      return;
+    }
+    shouldDrainQueueRef.current = false;
+    const [next, ...rest] = queuedMessagesRef.current;
+    queuedMessagesRef.current = rest;
+    setQueuedMessages(rest);
+    if (next) {
+      void dispatchUserMessage(next.text, next.attachments);
+    }
+  }, [isStreaming, queuedMessages, dispatchUserMessage]);
 
   const handleSendMessage = useCallback(
     async (rawText: string) => {
@@ -893,12 +1088,12 @@ export function App({
         const [cmdName, ...rest] = text.split(/\s+/);
         const arg = rest.join(' ').trim();
         setSlashCompletion(null);
-        setSlashCompletion(null);
         setComposerValue('');
 
         switch (cmdName) {
           case '/quit':
           case '/exit':
+            abortActiveGeneration();
             exit();
             return;
           case '/new':
@@ -906,7 +1101,7 @@ export function App({
             return;
           case '/help':
             flashNotice(
-              'Shortcuts: Ctrl+K palette | Ctrl+M models | Ctrl+B sidebar | Ctrl+N new | Tab focus/complete | Ctrl+C x2 exit | Esc stop',
+              'Shortcuts: Ctrl+K palette | Ctrl+M models | Ctrl+B sidebar | Ctrl+N new | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
             );
             return;
           case '/model':
@@ -1004,64 +1199,48 @@ export function App({
         }
       }
 
-      const modelId =
-        selectedModelId ??
-        resolveDefaultModelId({
-          folder: activeFolderId
-            ? folders.find((f) => f.id === activeFolderId)
-            : undefined,
-          userSettings,
-          serverConfig,
-          models,
-          fallbackModelId: connection.defaultModel,
-        });
+      const modelId = resolveActiveModelId();
       if (!modelId) {
         flashNotice('No model selected or available. Press Ctrl+P to pick or refresh models.');
         return;
       }
-      draftSeqRef.current += 1;
 
+      setSlashCompletion(null);
       setComposerValue('');
-      const modelMeta = models.find((m) => m.id === modelId);
-      const isFirstTurn = getActiveBranch(chatObj).length === 0;
-      const baseChat = isFirstTurn
-        ? { ...chatObj, title: text.slice(0, 60), system: systemPrompt || undefined }
-        : chatObj;
 
-      const appended = appendUserAndAssistant(baseChat, text, modelId, {
-        modelName: modelMeta?.name ?? modelId,
-        files: attachments.length > 0 ? attachments : undefined,
-      });
+      if (streamingRef.current) {
+        enqueueMessage({
+          id: crypto.randomUUID(),
+          text,
+          attachments: attachments.length > 0 ? [...attachments] : undefined,
+        });
+        return;
+      }
 
-      setChatObj(appended.chat);
-      await runCompletionOnChat(
-        appended.chat,
-        activeChatId,
-        appended.assistantMessageId,
-        modelId,
+      await dispatchUserMessage(
+        text,
+        attachments.length > 0 ? [...attachments] : undefined,
       );
     },
     [
       exit,
+      abortActiveGeneration,
       startNewChat,
       flashNotice,
       models,
       client,
-      chatObj,
-      activeChatId,
       activeFolderId,
-      folders,
-      connection.defaultModel,
-      selectedModelId,
-      systemPrompt,
-      attachments,
       applyDefaultsForModel,
       serverConfig,
       userSettings,
       user,
       tools,
+      handleLogout,
       exportActiveChat,
-      runCompletionOnChat,
+      resolveActiveModelId,
+      enqueueMessage,
+      attachments,
+      dispatchUserMessage,
     ],
   );
 
@@ -1077,7 +1256,11 @@ export function App({
   const statusHeight = 3;
   // Keep the tooltip row reserved so notices do not shift the layout above it.
   const noticeHeight = 1;
-  const composerHeight = getComposerHeight(composerValue, attachments);
+  const composerHeight = getComposerHeight(
+    composerValue,
+    attachments,
+    queuedMessages.length,
+  );
   const bodyHeight = Math.max(8, rows - statusHeight - composerHeight - noticeHeight);
   const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(26, Math.floor(columns * 0.28))) : 0;
   const chatWidth = Math.max(30, columns - sidebarWidth);
@@ -1216,6 +1399,7 @@ export function App({
       }
       const action = resolveCtrlCAction({
         hasModal: modal !== null,
+        isStreaming,
         focus,
         composerValue,
         ctrlCPending,
@@ -1224,6 +1408,10 @@ export function App({
         case 'close_modal':
           clearCtrlCPending();
           setModal(null);
+          break;
+        case 'cancel_generation':
+          clearCtrlCPending();
+          stopGeneration();
           break;
         case 'focus_composer':
           clearCtrlCPending();
@@ -1239,7 +1427,7 @@ export function App({
           break;
         case 'exit':
           clearCtrlCPending();
-          abortRef.current?.abort();
+          abortActiveGeneration();
           exit();
           break;
       }
@@ -1259,6 +1447,11 @@ export function App({
         stopGeneration();
         return;
       }
+      if (key.ctrl && input === 'x' && queuedMessagesRef.current.length > 0) {
+        clearQueue();
+        flashNotice('Cleared queued messages');
+        return;
+      }
       if (key.ctrl && input === 'k') {
         setModal((m) => (m?.kind === 'palette' ? null : { kind: 'palette' }));
         return;
@@ -1274,7 +1467,7 @@ export function App({
         return;
       }
       if (key.tab) {
-        if (focus === 'composer' && !isStreaming && isTypingSlashCommand(composerValue)) {
+        if (focus === 'composer' && isTypingSlashCommand(composerValue)) {
           const completion = resolveSlashTabCompletion(
             composerValue,
             slashCompletion,
@@ -1324,7 +1517,6 @@ export function App({
         modelId={selectedModelId}
         chatTitle={chatObj.title}
         folderName={activeFolderName}
-        isStreaming={isStreaming}
         features={features}
         attachments={attachments}
         selectedToolCount={selectedToolIds.length}
@@ -1713,6 +1905,7 @@ export function App({
             focused={focus === 'composer'}
             isStreaming={isStreaming}
             attachments={attachments}
+            queuedMessages={queuedMessages}
             slashCompletion={slashCompletion}
             width={columns}
           />
@@ -1725,7 +1918,7 @@ export function App({
           dimColor={!displayNotice}
           wrap="truncate-end"
         >
-          {displayNotice ?? DEFAULT_TOOLTIP}
+          {displayNotice ?? (isStreaming ? STREAMING_TOOLTIP : DEFAULT_TOOLTIP)}
         </Text>
       </Box>
     </Box>
