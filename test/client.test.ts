@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenWebUIClient, type WebSocketLike } from '../src/api/client.js';
-import type { ChatMessageNode } from '../src/api/types.js';
+import type { ChatMessageNode, StreamEvent, ToolInteractionRequest } from '../src/api/types.js';
 
 describe('OpenWebUIClient folder pagination', () => {
   it('fetches all pages of folder chats beyond the 10-item page cap', async () => {
@@ -470,5 +470,191 @@ describe('OpenWebUIClient temporary chats', () => {
     assert.equal(seenBodies[0]?.id, undefined);
     assert.equal(seenBodies[0]?.session_id, undefined);
     assert.equal(seenBodies[0]?.background_tasks, undefined);
+  });
+});
+
+const jsonResponse = (value: unknown) => new Response(JSON.stringify(value), {
+  headers: { 'Content-Type': 'application/json' },
+});
+
+function unfinishedChat(output: unknown[] = [], done = false) {
+  return {
+    id: 'chat-1',
+    chat: {
+      history: {
+        currentId: 'a1',
+        messages: { a1: { id: 'a1', role: 'assistant', content: '', done, output } },
+      },
+    },
+  };
+}
+
+const persistedPayload = { model: 'm', messages: [], chat_id: 'chat-1', id: 'a1' };
+
+describe('OpenWebUIClient completion failures and interactions', () => {
+  it('reports failed task polling instead of accepting an unfinished response', async () => {
+    const client = new OpenWebUIClient({
+      url: 'http://localhost',
+      fetchImpl: async (input) => {
+        if (String(input).endsWith('/completions')) return jsonResponse({ status: true });
+        if (String(input).includes('/api/tasks/')) return new Response('Unavailable', { status: 503 });
+        return jsonResponse(unfinishedChat());
+      },
+    });
+    await assert.rejects(client.runPersistedChatCompletion(persistedPayload), /503/);
+  });
+
+  it('reports a stopped task whose assistant response remains unfinished', async () => {
+    const client = new OpenWebUIClient({
+      url: 'http://localhost',
+      fetchImpl: async (input) => {
+        if (String(input).endsWith('/completions')) return jsonResponse({ status: true });
+        if (String(input).includes('/api/tasks/')) return jsonResponse({ task_ids: [] });
+        return jsonResponse(unfinishedChat());
+      },
+    });
+    await assert.rejects(client.runPersistedChatCompletion(persistedPayload, { pollIntervalMs: 1 }), /stopped before/);
+  });
+
+  it('resolves persisted approvals and questions using their server call IDs', async () => {
+    const requests: ToolInteractionRequest[] = [];
+    const resolutions: unknown[] = [];
+    const pending = [
+      { type: 'function_call', call_id: 'approval', name: 'write_file', arguments: '{"path":"report.txt"}', status: 'requires_approval' },
+      { type: 'function_call', call_id: 'question', name: 'ask_user', arguments: '{"questions":[{"id":"destination","question":"Where?"}]}', status: 'pending' },
+    ];
+    const client = new OpenWebUIClient({
+      url: 'http://localhost',
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/completions')) return jsonResponse({ status: true });
+        if (url.endsWith('/resolve')) { resolutions.push(JSON.parse(String(init?.body))); return jsonResponse({}); }
+        if (url.includes('/api/tasks/')) return jsonResponse({ task_ids: [] });
+        return jsonResponse(unfinishedChat(resolutions.length < 2 ? pending : [], resolutions.length === 2));
+      },
+    });
+    await client.runPersistedChatCompletion(persistedPayload, {
+      pollIntervalMs: 1,
+      onToolCall: async (request) => {
+        requests.push(request);
+        return request.kind === 'approval' ? { action: 'approve' } : { action: 'answer', answers: { destination: 'local' } };
+      },
+    });
+    assert.deepEqual(requests.map(({ id, kind, arguments: args }) => ({ id, kind, args })), [
+      { id: 'approval', kind: 'approval', args: { path: 'report.txt' } },
+      { id: 'question', kind: 'question', args: { questions: [{ id: 'destination', question: 'Where?' }] } },
+    ]);
+    assert.deepEqual(resolutions, [
+      { call_id: 'approval', action: 'approve' },
+      { call_id: 'question', action: 'answer', answers: { destination: 'local' } },
+    ]);
+  });
+
+  it('cancels a pending tool question without sending an answer or fetching a final chat', async () => {
+    const controller = new AbortController();
+    let chatReads = 0;
+    let resolutions = 0;
+    const client = new OpenWebUIClient({
+      url: 'http://localhost',
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/completions')) return jsonResponse({ status: true });
+        if (url.includes('/api/tasks/')) return jsonResponse({ task_ids: [] });
+        if (url.endsWith('/resolve')) resolutions++;
+        chatReads++;
+        return jsonResponse(unfinishedChat([{ type: 'function_call', name: 'ask_user', call_id: 'question', status: 'pending', arguments: '{"questions":[{"id":"q","question":"Continue?"}]}' }]));
+      },
+    });
+    await assert.rejects(client.runPersistedChatCompletion(persistedPayload, {
+      signal: controller.signal,
+      onToolCall: async () => { controller.abort(); return new Promise(() => {}); },
+    }), { name: 'AbortError' });
+    assert.equal(chatReads, 1);
+    assert.equal(resolutions, 0);
+  });
+
+  it('surfaces tool questions when no interaction callback is available', async () => {
+    const client = new OpenWebUIClient({
+      url: 'http://localhost',
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/completions')) return jsonResponse({ status: true });
+        if (url.includes('/api/tasks/')) return jsonResponse({ task_ids: [] });
+        return jsonResponse(unfinishedChat([{ type: 'function_call', name: 'ask_user', call_id: 'q', status: 'pending' }]));
+      },
+    });
+    await assert.rejects(client.runPersistedChatCompletion(persistedPayload), /requires an answer.*interactive client/);
+  });
+
+  it('preserves citations in a nonstreaming JSON completion response', async () => {
+    const sources = [{ source: { name: 'reference' } }];
+    const client = new OpenWebUIClient({
+      url: 'http://localhost',
+      fetchImpl: async () => jsonResponse({ choices: [{ message: { content: 'Answer' } }], sources }),
+    });
+    const events: StreamEvent[] = [];
+    for await (const event of client.streamChatCompletion({ model: 'm', messages: [] })) events.push(event);
+    assert.ok(events.some((event) => event.type === 'sources' && event.sources[0]?.source?.name === 'reference'));
+  });
+
+  it('rejects an early socket failure while the completion POST is pending', async () => {
+    let socket: FakeSocket;
+    class EarlyCloseSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        socket = this;
+        queueMicrotask(() => this.emit('message', { data: '0{}' }));
+      }
+      override send(data: string) {
+        super.send(data);
+        if (data.startsWith('40')) queueMicrotask(() => this.emit('message', { data: '40{"sid":"sio"}' }));
+      }
+    }
+    const client = new OpenWebUIClient({
+      url: 'http://localhost', token: 'token', webSocketImpl: EarlyCloseSocket,
+      fetchImpl: async () => {
+        queueMicrotask(() => socket.emit('close', {}));
+        return new Promise(() => {});
+      },
+    });
+    await assert.rejects(client.runTemporaryChatCompletion({ model: 'm', messages: [], id: 'a1' }), /socket closed/);
+  });
+
+  it('answers temporary socket questions with the expected callback payload', async () => {
+    let socket: FakeSocket;
+    let chatId = '';
+    class QuestionSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        socket = this;
+        queueMicrotask(() => this.emit('message', { data: '0{}' }));
+      }
+      override send(data: string) {
+        super.send(data);
+        if (data.startsWith('40')) queueMicrotask(() => this.emit('message', { data: '40{"sid":"sio"}' }));
+        if (data.startsWith('437')) queueMicrotask(() => this.emit('message', {
+          data: `42${JSON.stringify(['events', { chat_id: chatId, message_id: 'a1', data: { type: 'chat:completion', data: { done: true, content: 'Answered' } } }])}`,
+        }));
+      }
+    }
+    const client = new OpenWebUIClient({
+      url: 'http://localhost', token: 'token', webSocketImpl: QuestionSocket,
+      fetchImpl: async (_input, init) => {
+        chatId = JSON.parse(String(init?.body)).chat_id;
+        queueMicrotask(() => socket.emit('message', {
+          data: `427${JSON.stringify(['events', { chat_id: chatId, message_id: 'a1', data: { type: 'request:user_input', data: { questions: [{ id: 'destination', question: 'Where?' }] } } }])}`,
+        }));
+        return jsonResponse({ status: true });
+      },
+    });
+    const result = await client.runTemporaryChatCompletion({ model: 'm', messages: [], id: 'a1' }, {
+      onToolCall: async (request) => {
+        assert.equal(request.kind, 'question');
+        assert.equal(request.questions?.[0]?.id, 'destination');
+        return { action: 'answer', answers: { destination: 'local' } };
+      },
+    });
+    assert.ok(socket!.sent.includes('437[{"status":"answered","answers":{"destination":"local"}}]'));
+    assert.equal(result.mode, 'socket');
   });
 });

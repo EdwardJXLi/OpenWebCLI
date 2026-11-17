@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { applyResponseStreamEvent } from './chatTree.js';
 import { createTemporaryChatId, isTemporaryChatId } from './modelDefaults.js';
-import { parseSseStream } from './sse.js';
+import { parseSseDataPayload, parseSseStream } from './sse.js';
 import type {
   ChatAttachment,
   ChatCompletionRequest,
@@ -26,9 +26,122 @@ import type {
   StreamEvent,
   TagItem,
   TokenUsage,
+  ToolInteractionRequest,
+  ToolInteractionResponse,
+  ToolQuestion,
   ToolItem,
   UserSettings,
 } from './types.js';
+
+function abortError(): Error {
+  return Object.assign(new Error('Aborted'), { name: 'AbortError' });
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError();
+}
+
+function abortable<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return operation;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+function waitForPoll(intervalMs: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    const timer = setTimeout(() => { cleanup(); resolve(); }, intervalMs);
+    const onAbort = () => { clearTimeout(timer); cleanup(); reject(abortError()); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
+}
+
+function completionEvents(json: unknown): StreamEvent[] {
+  if (!json || typeof json !== 'object') {
+    throw new Error('Invalid completion response.');
+  }
+  return [...parseSseDataPayload(JSON.stringify(json)), { type: 'done' }];
+}
+
+export function normalizeToolQuestions(questions: unknown, allowOther = true): ToolQuestion[] {
+  if (!Array.isArray(questions) || questions.length === 0 || questions.length > 3) {
+    throw new Error('The tool returned invalid questions. Expected one to three questions with unique IDs.');
+  }
+  const ids = new Set<string>();
+  return questions.map((question) => {
+    if (!question || typeof question.id !== 'string' || !question.id.trim() || ids.has(question.id) ||
+        typeof question.question !== 'string' || !question.question.trim()) {
+      throw new Error('The tool returned a question with a missing or duplicate ID or missing text.');
+    }
+    ids.add(question.id);
+    if (question.options !== undefined && (!Array.isArray(question.options) || question.options.some(
+      (option: unknown) => !option || typeof option !== 'object' || !('label' in option) ||
+        typeof option.label !== 'string' || !option.label.trim(),
+    ))) {
+      throw new Error('The tool returned invalid question options.');
+    }
+    return {
+      id: question.id,
+      question: question.question,
+      ...(typeof question.header === 'string' ? { header: question.header } : {}),
+      ...(Array.isArray(question.options) ? { options: question.options.map((option: { label: string; description?: unknown }) => ({
+        label: option.label,
+        ...(typeof option.description === 'string' ? { description: option.description } : {}),
+      })) } : {}),
+      allow_other: typeof question.allow_other === 'boolean' ? question.allow_other : allowOther,
+    };
+  });
+}
+
+function toolInteraction(item: OutputItem, signal?: AbortSignal): ToolInteractionRequest {
+  let args = item.arguments;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { /* Preserve non-JSON tool arguments. */ }
+  }
+  const questions = args && typeof args === 'object' && 'questions' in args
+    ? (args as { questions?: ToolQuestion[] }).questions
+    : undefined;
+  return {
+    id: String(item.call_id || item.id),
+    name: item.name ?? 'tool',
+    arguments: args,
+    kind: item.name === 'ask_user' ? 'question' : 'approval',
+    ...(Array.isArray(questions) ? { questions } : {}),
+    signal,
+  };
+}
+
+async function requestToolInteraction(
+  request: ToolInteractionRequest,
+  callback?: (request: ToolInteractionRequest) => Promise<ToolInteractionResponse>,
+): Promise<ToolInteractionResponse> {
+  throwIfAborted(request.signal);
+  if (!callback) {
+    throw new Error(`Tool "${request.name}" requires ${request.kind === 'question' ? 'an answer' : 'approval'}. Continue this chat in an interactive client.`);
+  }
+  if (request.kind === 'question') {
+    const args = request.arguments && typeof request.arguments === 'object'
+      ? request.arguments as Record<string, unknown> : {};
+    request = { ...request, questions: normalizeToolQuestions(request.questions, args.allow_other !== false) };
+  }
+  const result = await abortable(Promise.resolve().then(() => callback(request)), request.signal);
+  throwIfAborted(request.signal);
+  if (request.kind === 'question' && result.action === 'approve') {
+    throw new Error('A tool question requires an answer or rejection.');
+  }
+  if (request.kind === 'approval' && result.action === 'answer') {
+    throw new Error('A tool approval requires approval or rejection.');
+  }
+  if (result.action === 'answer' && !result.answers && !result.timed_out) {
+    throw new Error('Tool answers must be keyed by question ID.');
+  }
+  return result;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -136,29 +249,7 @@ export class OpenWebUIClient {
     });
 
     if (!res.ok) {
-      let detail = res.statusText || 'Request failed';
-      try {
-        const text = await res.text();
-        if (text) {
-          try {
-            const json = JSON.parse(text) as { detail?: unknown; message?: unknown; error?: unknown };
-            if (typeof json.detail === 'string') {
-              detail = json.detail;
-            } else if (typeof json.message === 'string') {
-              detail = json.message;
-            } else if (typeof json.error === 'string') {
-              detail = json.error;
-            } else {
-              detail = text;
-            }
-          } catch {
-            detail = text;
-          }
-        }
-      } catch {
-        // Keep statusText
-      }
-      throw new ApiError(res.status, detail, res.headers);
+      throw new ApiError(res.status, await this.extractErrorDetail(res), res.headers);
     }
 
     if (res.status === 204) {
@@ -341,22 +432,7 @@ export class OpenWebUIClient {
 
     const contentType = res.headers.get('content-type') ?? '';
     if (contentType.includes('application/json')) {
-      const json = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
-        sources?: unknown[];
-        usage?: Record<string, number>;
-      } | null;
-      const msg = json?.choices?.[0]?.message;
-      if (msg?.reasoning_content) {
-        yield { type: 'reasoning', content: msg.reasoning_content };
-      }
-      if (msg?.content) {
-        yield { type: 'delta', content: msg.content };
-      }
-      if (json?.usage) {
-        yield { type: 'usage', usage: json.usage };
-      }
-      yield { type: 'done' };
+      yield* completionEvents(await res.json());
       return;
     }
 
@@ -372,6 +448,7 @@ export class OpenWebUIClient {
     callbacks: {
       onChatUpdate?: (chat: ChatResponse) => void;
       onStreamEvent?: (event: StreamEvent) => void;
+      onToolCall?: (request: ToolInteractionRequest) => Promise<ToolInteractionResponse>;
       pollIntervalMs?: number;
       signal?: AbortSignal;
     } = {},
@@ -402,24 +479,9 @@ export class OpenWebUIClient {
     const rawText = await res.text();
     const json = rawText ? (JSON.parse(rawText) as Record<string, unknown> | null) : null;
 
-    if (json && Array.isArray(json.choices)) {
-      const choices = json.choices as Array<{
-        message?: { content?: string; reasoning_content?: string };
-      }>;
-      const msg = choices[0]?.message;
-      if (msg?.reasoning_content) {
-        callbacks.onStreamEvent?.({ type: 'reasoning', content: msg.reasoning_content });
-      }
-      if (msg?.content) {
-        callbacks.onStreamEvent?.({ type: 'delta', content: msg.content });
-      }
-      if (json.usage && typeof json.usage === 'object') {
-        callbacks.onStreamEvent?.({
-          type: 'usage',
-          usage: json.usage as Record<string, number>,
-        });
-      }
-      callbacks.onStreamEvent?.({ type: 'done' });
+    if (json && (Array.isArray(json.choices) || json.error)) {
+      for (const event of completionEvents(json)) callbacks.onStreamEvent?.(event);
+      if (json.error) throw new Error(String(json.error));
       return { mode: 'sse' };
     }
 
@@ -431,64 +493,63 @@ export class OpenWebUIClient {
     if (json && json.status === true) {
       let emptyTaskChecks = 0;
       const resolvedCallIds = new Set<string>();
-      while (!callbacks.signal?.aborted) {
+      while (true) {
+        throwIfAborted(callbacks.signal);
         const [tasksRes, chatRes] = await Promise.all([
-          this.getChatTasks(chatId).catch(() => ({ task_ids: [] as string[] })),
-          this.getChat(chatId).catch(() => null),
+          this.getChatTasks(chatId, callbacks.signal),
+          this.getChat(chatId, callbacks.signal),
         ]);
+        throwIfAborted(callbacks.signal);
+        callbacks.onChatUpdate?.(chatRes);
+        const msg = chatRes.chat?.history?.messages?.[targetMsgId];
+        const output = Array.isArray(msg?.output) ? msg.output : [];
+        const completedCalls = new Set(output
+          .filter((item) => item.type === 'function_call_output')
+          .map((item) => item.call_id));
+        const pendingCalls = output.filter((item) =>
+          item?.type === 'function_call' &&
+          (item.status === 'pending' || item.status === 'requires_approval') &&
+          item.approved !== true &&
+          (item.call_id || item.id) &&
+          !completedCalls.has(String(item.call_id || item.id)) &&
+          !resolvedCallIds.has(String(item.call_id || item.id)),
+        );
 
-        if (chatRes) {
-          callbacks.onChatUpdate?.(chatRes);
-          const msg = chatRes.chat?.history?.messages?.[targetMsgId];
-          const output = Array.isArray(msg?.output) ? msg.output : [];
-          const pendingCalls = output.filter(
-            (item) =>
-              item?.type === 'function_call' &&
-              item.status === 'pending' &&
-              item.name !== 'ask_user' &&
-              (item.call_id || item.id) &&
-              !resolvedCallIds.has(String(item.call_id || item.id)),
-          );
-
-          if (pendingCalls.length > 0 && payload.params?.tool_approval_mode === 'full') {
-            for (const call of pendingCalls) {
-              const cid = String(call.call_id || call.id);
-              resolvedCallIds.add(cid);
-              await this.resolveToolCall(chatId, targetMsgId, {
-                call_id: cid,
-                action: 'approve',
-              }).catch(() => {});
-            }
-            emptyTaskChecks = 0;
-            await new Promise((resolve) => setTimeout(resolve, pollMs));
-            continue;
-          }
-
-          const activeTasks = tasksRes.task_ids?.length ?? 0;
-          if (activeTasks === 0 && msg && msg.done !== false) {
+        for (const call of pendingCalls) {
+          const request = toolInteraction(call, callbacks.signal);
+          const response = request.kind === 'approval' && payload.params?.tool_approval_mode === 'full'
+            ? { action: 'approve' as const }
+            : await requestToolInteraction(request, callbacks.onToolCall);
+          await this.resolveToolCall(chatId, targetMsgId, {
+            call_id: request.id,
+            ...response,
+          }, callbacks.signal);
+          resolvedCallIds.add(request.id);
+        }
+        if (pendingCalls.length > 0) {
+          emptyTaskChecks = 0;
+        } else if ((tasksRes.task_ids?.length ?? 0) === 0) {
+          if (msg && msg.done !== false) {
             return { mode: 'persisted', chat: chatRes };
           }
-          if (activeTasks === 0) {
-            emptyTaskChecks += 1;
-            if (emptyTaskChecks >= 3) {
-              return { mode: 'persisted', chat: chatRes };
-            }
-          } else {
-            emptyTaskChecks = 0;
-          }
-        } else if ((tasksRes.task_ids?.length ?? 0) === 0) {
           emptyTaskChecks += 1;
           if (emptyTaskChecks >= 3) {
-            break;
+            throw new Error('Generation stopped before the assistant response completed. Reopen the chat to retry.');
           }
+        } else {
+          emptyTaskChecks = 0;
         }
-
-        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        await waitForPoll(pollMs, callbacks.signal);
       }
     }
 
-    const finalChat = await this.getChat(chatId);
+    throwIfAborted(callbacks.signal);
+    const finalChat = await this.getChat(chatId, callbacks.signal);
     callbacks.onChatUpdate?.(finalChat);
+    const finalMessage = finalChat.chat?.history?.messages?.[targetMsgId];
+    if (!finalMessage || finalMessage.done === false) {
+      throw new Error('The server did not return a completed assistant response.');
+    }
     return { mode: 'persisted', chat: finalChat };
   }
 
@@ -520,21 +581,7 @@ export class OpenWebUIClient {
 
     const contentType = res.headers.get('content-type') ?? '';
     if (contentType.includes('application/json')) {
-      const json = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
-        usage?: Record<string, number>;
-      } | null;
-      const msg = json?.choices?.[0]?.message;
-      if (msg?.reasoning_content) {
-        onStreamEvent?.({ type: 'reasoning', content: msg.reasoning_content });
-      }
-      if (msg?.content) {
-        onStreamEvent?.({ type: 'delta', content: msg.content });
-      }
-      if (json?.usage) {
-        onStreamEvent?.({ type: 'usage', usage: json.usage });
-      }
-      onStreamEvent?.({ type: 'done' });
+      for (const event of completionEvents(await res.json())) onStreamEvent?.(event);
       return { mode: 'sse' };
     }
 
@@ -650,6 +697,7 @@ export class OpenWebUIClient {
       onChatId?: (chatId: string) => void;
       onNodeUpdate?: (node: Partial<ChatMessageNode>) => void;
       onStreamEvent?: (event: StreamEvent) => void;
+      onToolCall?: (request: ToolInteractionRequest) => Promise<ToolInteractionResponse>;
       signal?: AbortSignal;
       socketConnectTimeoutMs?: number;
     } = {},
@@ -722,7 +770,9 @@ export class OpenWebUIClient {
     });
 
     const { promise: completionPromise, resolve, reject } = Promise.withResolvers<void>();
+    void completionPromise.catch(() => {});
     let settled = false;
+    let interactionQueue = Promise.resolve();
 
     const cleanupSocket = () => {
       callbacks.signal?.removeEventListener('abort', onAbort);
@@ -823,19 +873,53 @@ export class OpenWebUIClient {
       }
       const evtType = typeof evt.type === 'string' ? evt.type : '';
 
-      if (ackId !== undefined) {
-        let ackValue: unknown = null;
-        if (evtType === 'confirmation') {
-          ackValue = payload.params?.tool_approval_mode === 'full';
-        }
-        socket.send(`43${ackId}${JSON.stringify([ackValue])}`);
-        return;
-      }
-
       const inner =
         evt.data && typeof evt.data === 'object'
           ? (evt.data as Record<string, unknown>)
           : undefined;
+
+      if (ackId !== undefined) {
+        if (evtType === 'confirmation' && payload.params?.tool_approval_mode === 'full') {
+          socket.send(`43${ackId}[true]`);
+          return;
+        }
+        interactionQueue = interactionQueue.then(async () => {
+          if (settled) return;
+          if (evtType !== 'confirmation' && evtType !== 'request:user_input' && evtType !== 'input') {
+            socket.send(`43${ackId}${JSON.stringify([{ error: `Unsupported terminal interaction: ${evtType}` }])}`);
+            throw new Error(`Tool interaction "${evtType}" requires a browser client.`);
+          }
+          const call = inner?.tool_call && typeof inner.tool_call === 'object'
+            ? inner.tool_call as Record<string, unknown>
+            : undefined;
+          const kind = evtType === 'confirmation' ? 'approval' : 'question';
+          const request: ToolInteractionRequest = {
+            id: String(call?.id ?? inner?.interaction_id ?? ackId),
+            name: typeof call?.name === 'string' ? call.name : kind === 'question' ? 'ask_user' : 'confirmation',
+            arguments: call?.arguments ?? inner ?? {},
+            kind,
+            ...(Array.isArray(inner?.questions) ? { questions: inner.questions as ToolQuestion[] } : {}),
+            ...(evtType === 'input' ? { questions: [{
+              id: 'input',
+              question: String(inner?.message ?? inner?.title ?? 'Enter a value'),
+            }] } : {}),
+            signal: callbacks.signal,
+          };
+          const response = await requestToolInteraction(request, callbacks.onToolCall);
+          if (settled) return;
+          const ackValue = kind === 'approval'
+            ? response.action === 'approve'
+            : evtType === 'input'
+              ? response.action === 'answer' ? response.answers?.input ?? '' : null
+              : {
+                  status: response.action === 'answer' && !response.timed_out ? 'answered' : 'cancelled',
+                  answers: response.answers ?? {},
+                  ...(response.timed_out ? { timed_out: true } : {}),
+                };
+          socket.send(`43${ackId}${JSON.stringify([ackValue])}`);
+        }).catch((err) => finishError(err instanceof Error ? err : new Error(String(err))));
+        return;
+      }
 
       switch (evtType) {
         case 'chat:completion': {
@@ -1071,11 +1155,15 @@ export class OpenWebUIClient {
       });
 
     try {
-      let res = await sendCompletionPost(activeTempChatId);
+      const post = (chatId: string) => Promise.race([
+        sendCompletionPost(chatId),
+        completionPromise.then(() => new Promise<Response>(() => {})),
+      ]);
+      let res = await post(activeTempChatId);
       if (res.status === 404 && reusedExistingTempId) {
         activeTempChatId = createTemporaryChatId(sid);
         callbacks.onChatId?.(activeTempChatId);
-        res = await sendCompletionPost(activeTempChatId);
+        res = await post(activeTempChatId);
       }
 
       if (!res.ok) {
@@ -1099,26 +1187,11 @@ export class OpenWebUIClient {
       const rawText = await res.text();
       const json = rawText ? (JSON.parse(rawText) as Record<string, unknown> | null) : null;
 
-      if (json && Array.isArray(json.choices)) {
+      if (json && (Array.isArray(json.choices) || json.error)) {
         settled = true;
         cleanupSocket();
-        const choices = json.choices as Array<{
-          message?: { content?: string; reasoning_content?: string };
-        }>;
-        const msg = choices[0]?.message;
-        if (msg?.reasoning_content) {
-          callbacks.onStreamEvent?.({ type: 'reasoning', content: msg.reasoning_content });
-        }
-        if (msg?.content) {
-          callbacks.onStreamEvent?.({ type: 'delta', content: msg.content });
-        }
-        if (json.usage && typeof json.usage === 'object') {
-          callbacks.onStreamEvent?.({
-            type: 'usage',
-            usage: json.usage as Record<string, number>,
-          });
-        }
-        callbacks.onStreamEvent?.({ type: 'done' });
+        for (const event of completionEvents(json)) callbacks.onStreamEvent?.(event);
+        if (json.error) throw new Error(String(json.error));
         return { mode: 'sse', chatId: activeTempChatId };
       }
 
@@ -1162,8 +1235,8 @@ export class OpenWebUIClient {
     });
   }
 
-  async getChatTasks(chatId: string): Promise<{ task_ids?: string[] }> {
-    return this.request(`/api/tasks/chat/${encodeURIComponent(chatId)}`);
+  async getChatTasks(chatId: string, signal?: AbortSignal): Promise<{ task_ids?: string[] }> {
+    return this.request(`/api/tasks/chat/${encodeURIComponent(chatId)}`, { signal });
   }
 
   async stopChatTasks(chatId: string): Promise<unknown> {
@@ -1181,12 +1254,14 @@ export class OpenWebUIClient {
       answers?: unknown;
       timed_out?: boolean;
     },
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     return this.request(
       `/api/v1/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/resolve`,
       {
         method: 'POST',
         body: form,
+        signal,
       },
     );
   }
@@ -1254,8 +1329,8 @@ export class OpenWebUIClient {
     return this.request(`/api/v1/chats/search?${qs.toString()}`);
   }
 
-  async getChat(chatId: string): Promise<ChatResponse> {
-    return this.request(`/api/v1/chats/${encodeURIComponent(chatId)}`);
+  async getChat(chatId: string, signal?: AbortSignal): Promise<ChatResponse> {
+    return this.request(`/api/v1/chats/${encodeURIComponent(chatId)}`, { signal });
   }
 
   private socketAuthToken(): string | undefined {
@@ -1359,7 +1434,7 @@ export class OpenWebUIClient {
     });
   }
 
-  async updateChat(chatId: string, chat: ChatObject): Promise<ChatResponse> {
+  async updateChat(chatId: string, chat: Partial<ChatObject>): Promise<ChatResponse> {
     return this.request(`/api/v1/chats/${encodeURIComponent(chatId)}`, {
       method: 'POST',
       body: { chat },
@@ -1528,7 +1603,7 @@ export class OpenWebUIClient {
       if (status.status === 'completed') {
         return status;
       }
-      if (status.status === 'failed') {
+      if (status.status === 'failed' || status.status === 'error') {
         throw new Error(status.error || `File "${fileId}" processing failed.`);
       }
       await new Promise((resolve) => setTimeout(resolve, intervalMs));

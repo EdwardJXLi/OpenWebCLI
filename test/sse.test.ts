@@ -48,4 +48,25 @@ describe('SSE parser', () => {
       { type: 'done' },
     ]);
   });
+
+  it('preserves events when CRLF delimiters are split between chunks', async () => {
+    const chunks = [
+      'data: {"choices":[{"delta":{"content":"first"}}]}\r',
+      '\n\r',
+      '\ndata: {"choices":[{"delta":{"content":"second"}}]}\r\n\r\ndata: [DONE]\r\n\r\n',
+    ];
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+    });
+    const events: StreamEvent[] = [];
+    for await (const event of parseSseStream(stream)) events.push(event);
+    assert.deepEqual(events, [
+      { type: 'delta', content: 'first' },
+      { type: 'delta', content: 'second' },
+      { type: 'done' },
+    ]);
+  });
 });

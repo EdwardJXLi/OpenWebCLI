@@ -37,6 +37,9 @@ export function parseSseDataPayload(rawData: string): StreamEvent[] {
   } catch {
     return [];
   }
+  if (!parsed || typeof parsed !== 'object') {
+    return [];
+  }
 
   const events: StreamEvent[] = [];
 
@@ -100,7 +103,8 @@ export async function* parseSseStream(
         break;
       }
 
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      buffer += decoder.decode(value, { stream: true });
+      buffer = buffer.replace(/\r\n/g, '\n');
 
       let boundaryIndex = buffer.indexOf('\n\n');
       while (boundaryIndex !== -1) {

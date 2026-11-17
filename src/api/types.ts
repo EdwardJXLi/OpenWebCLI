@@ -376,6 +376,29 @@ export interface ChatFeatures {
   memory?: boolean;
 }
 
+export interface ToolQuestion {
+  id: string;
+  question: string;
+  header?: string;
+  options?: Array<{ label: string; description?: string }>;
+  allow_other?: boolean;
+}
+
+export interface ToolInteractionRequest {
+  id: string;
+  name: string;
+  arguments: unknown;
+  kind: 'approval' | 'question';
+  questions?: ToolQuestion[];
+  signal?: AbortSignal;
+}
+
+export interface ToolInteractionResponse {
+  action: 'approve' | 'reject' | 'answer';
+  answers?: Record<string, unknown>;
+  timed_out?: boolean;
+}
+
 export interface ChatCompletionRequest {
   model: string;
   messages: Array<{ role: string; content: string }>;
