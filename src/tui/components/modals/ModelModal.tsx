@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { ChatParams, OpenWebUIModel } from '../../../api/types.js';
+import { CHAT_PARAMETER_FIELDS, formatChatParameter, parseChatParameter } from '../../../api/chatParams.js';
 import { useMouse } from '../../utils/useMouse.js';
 import { normalizeNewlines } from '../../utils/multiline.js';
 import { MultilineTextInput } from '../MultilineTextInput.js';
@@ -70,19 +71,11 @@ export function ModelModal({
     },
     [],
   );
-  const [paramField, setParamField] = useState<0 | 1 | 2 | 3>(0);
-  const [tempInput, setTempInput] = useState(
-    params.temperature !== undefined ? String(params.temperature) : '',
-  );
-  const [maxTokensInput, setMaxTokensInput] = useState(
-    params.max_tokens !== undefined ? String(params.max_tokens) : '',
-  );
-  const [topPInput, setTopPInput] = useState(
-    params.top_p !== undefined ? String(params.top_p) : '',
-  );
-  const [fcInput, setFcInput] = useState(
-    params.function_calling ? String(params.function_calling) : '',
-  );
+  const [paramField, setParamField] = useState(0);
+  const [paramInputs, setParamInputs] = useState<Record<string, string>>(() => Object.fromEntries(
+    CHAT_PARAMETER_FIELDS.map(field => [field.key, formatChatParameter(params[field.key])]),
+  ));
+  const [paramError, setParamError] = useState('');
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -119,6 +112,13 @@ export function ModelModal({
     Math.min(safeIdx - Math.floor(maxRows / 2), filtered.length - maxRows),
   );
   const visible = filtered.slice(start, start + maxRows);
+  const paramMaxRows = Math.max(1, height - 12);
+  const paramStart = Math.max(0, Math.min(
+    paramField - Math.floor(paramMaxRows / 2),
+    CHAT_PARAMETER_FIELDS.length - paramMaxRows,
+  ));
+  const visibleParams = CHAT_PARAMETER_FIELDS.slice(paramStart, paramStart + paramMaxRows);
+  const paramLabelWidth = Math.min(23, Math.floor(modalInner * 0.48));
 
   const commitModelSelection = () => {
     const chosen = filtered[safeIdx];
@@ -130,23 +130,19 @@ export function ModelModal({
 
   const saveAllParams = () => {
     const nextParams: ChatParams = { ...params };
-    const t = Number.parseFloat(tempInput);
-    if (!Number.isNaN(t)) nextParams.temperature = t;
-    else delete nextParams.temperature;
-
-    const mt = Number.parseInt(maxTokensInput, 10);
-    if (!Number.isNaN(mt)) nextParams.max_tokens = mt;
-    else delete nextParams.max_tokens;
-
-    const tp = Number.parseFloat(topPInput);
-    if (!Number.isNaN(tp)) nextParams.top_p = tp;
-    else delete nextParams.top_p;
-
-    const fc = fcInput.trim().toLowerCase();
-    if (fc === 'native' || fc === 'legacy') {
-      nextParams.function_calling = fc;
-    } else {
-      delete nextParams.function_calling;
+    for (const [index, field] of CHAT_PARAMETER_FIELDS.entries()) {
+      const input = paramInputs[field.key] ?? '';
+      if (input === formatChatParameter(params[field.key])) continue;
+      try {
+        const value = parseChatParameter(field, input);
+        if (value === undefined) delete nextParams[field.key];
+        else nextParams[field.key] = value;
+      } catch (error) {
+        setParamError(`${field.label}: ${error instanceof Error ? error.message : 'Invalid value'}`);
+        setParamField(index);
+        setTab('params');
+        return;
+      }
     }
 
     onSaveSettings(draftSystem, nextParams);
@@ -193,10 +189,16 @@ export function ModelModal({
         setIdx((i) => Math.min(Math.max(0, filtered.length - 1), i + 8));
       }
     } else if (tab === 'params') {
-      if (key.upArrow) {
-        setParamField((f) => (f === 0 ? 3 : ((f - 1) as 0 | 1 | 2 | 3)));
+      if (key.ctrl && input === 's') {
+        saveAllParams();
+      } else if (key.upArrow) {
+        setParamField((f) => (f + CHAT_PARAMETER_FIELDS.length - 1) % CHAT_PARAMETER_FIELDS.length);
       } else if (key.downArrow) {
-        setParamField((f) => (f === 3 ? 0 : ((f + 1) as 0 | 1 | 2 | 3)));
+        setParamField((f) => (f + 1) % CHAT_PARAMETER_FIELDS.length);
+      } else if (key.pageUp) {
+        setParamField((f) => Math.max(0, f - paramMaxRows));
+      } else if (key.pageDown) {
+        setParamField((f) => Math.min(CHAT_PARAMETER_FIELDS.length - 1, f + paramMaxRows));
       }
     }
   });
@@ -218,6 +220,15 @@ export function ModelModal({
       }
       if (evt.action === 'wheel_down') {
         setIdx((i) => Math.min(Math.max(0, filtered.length - 1), i + 1));
+        return;
+      }
+    } else if (tab === 'params') {
+      if (evt.action === 'wheel_up') {
+        setParamField((f) => Math.max(0, f - 1));
+        return;
+      }
+      if (evt.action === 'wheel_down') {
+        setParamField((f) => Math.min(CHAT_PARAMETER_FIELDS.length - 1, f + 1));
         return;
       }
     } else if (tab === 'system') {
@@ -268,15 +279,13 @@ export function ModelModal({
           }
         }
       } else if (tab === 'params') {
-        if (contentY === 4) setParamField(0);
-        else if (contentY === 6) setParamField(1);
-        else if (contentY === 8) setParamField(2);
-        else if (contentY === 10) setParamField(3);
+        const itemIdx = contentY - 4;
+        if (itemIdx >= 0 && itemIdx < visibleParams.length) setParamField(paramStart + itemIdx);
       }
     }
   });
 
-  const inputMax = Math.max(10, modalInner - 14);
+  const inputMax = Math.max(8, modalInner - paramLabelWidth);
   const subtitle = refreshing
     ? 'Refreshing...'
     : tab === 'models'
@@ -287,7 +296,7 @@ export function ModelModal({
       ? 'Enter/Click: select  ↑/↓: move  Tab/S-Tab: tab  Esc: close'
       : tab === 'system'
         ? 'Enter: newline  Ctrl+S: save  ↑/↓: move  Tab/S-Tab: tab  Esc: close'
-        : 'Enter: save  ↑/↓: field  Tab/S-Tab: tab  Esc: close';
+        : 'Enter/Ctrl+S: save  ↑↓/PgUp/PgDn: field  Tab: tab  Esc: close';
 
   return (
     <ModalFrame
@@ -407,60 +416,37 @@ export function ModelModal({
       )}
 
       {tab === 'params' && (
-        <Box flexDirection="column" gap={1} width={modalInner}>
-          <Text dimColor wrap="truncate-end">Use ↑/↓ to choose a field, Enter to save.</Text>
-          <Box width={modalInner} height={1}>
-            <Text color={paramField === 0 ? 'cyan' : 'white'}>Temperature: </Text>
-            <Box width={inputMax} height={1}>
-              <TextInput
-                value={tempInput}
-                onChange={setTempInput}
-                onSubmit={saveAllParams}
-                placeholder="default (e.g. 0.7)"
-                focus={paramField === 0}
-                maxWidth={inputMax}
-              />
+        <Box flexDirection="column" width={modalInner}>
+          <Box justifyContent="space-between" width={modalInner} height={1} marginBottom={1} flexShrink={0}>
+            <Box flexShrink={1} overflow="hidden">
+              <Text color={paramError ? 'red' : undefined} dimColor={!paramError} wrap="truncate-end">
+                {paramError || 'Blank fields use server defaults.'}
+              </Text>
             </Box>
+            <Text dimColor>{paramField + 1}/{CHAT_PARAMETER_FIELDS.length}</Text>
           </Box>
-          <Box width={modalInner} height={1}>
-            <Text color={paramField === 1 ? 'cyan' : 'white'}>Max tokens:  </Text>
-            <Box width={inputMax} height={1}>
-              <TextInput
-                value={maxTokensInput}
-                onChange={setMaxTokensInput}
-                onSubmit={saveAllParams}
-                placeholder="default (e.g. 2048)"
-                focus={paramField === 1}
-                maxWidth={inputMax}
-              />
+          {visibleParams.map((field, index) => (
+            <Box key={field.key} width={modalInner} height={1} flexShrink={0}>
+              <Box width={paramLabelWidth} height={1} flexShrink={0}>
+                <Text color={paramField === paramStart + index ? 'cyan' : 'whiteBright'} wrap="truncate-end">
+                  {field.label}:
+                </Text>
+              </Box>
+              <Box width={inputMax} height={1}>
+                <TextInput
+                  value={paramInputs[field.key] ?? ''}
+                  onChange={(value) => {
+                    setParamInputs((prev) => ({ ...prev, [field.key]: value }));
+                    setParamError('');
+                  }}
+                  onSubmit={saveAllParams}
+                  placeholder={field.placeholder ?? field.choices?.join(' / ') ?? (field.kind === 'boolean' ? 'true / false' : 'default')}
+                  focus={paramField === paramStart + index}
+                  maxWidth={inputMax}
+                />
+              </Box>
             </Box>
-          </Box>
-          <Box width={modalInner} height={1}>
-            <Text color={paramField === 2 ? 'cyan' : 'white'}>Top P:       </Text>
-            <Box width={inputMax} height={1}>
-              <TextInput
-                value={topPInput}
-                onChange={setTopPInput}
-                onSubmit={saveAllParams}
-                placeholder="default (e.g. 0.9)"
-                focus={paramField === 2}
-                maxWidth={inputMax}
-              />
-            </Box>
-          </Box>
-          <Box width={modalInner} height={1}>
-            <Text color={paramField === 3 ? 'cyan' : 'white'}>Fn Calling:  </Text>
-            <Box width={inputMax} height={1}>
-              <TextInput
-                value={fcInput}
-                onChange={setFcInput}
-                onSubmit={saveAllParams}
-                placeholder="native / legacy"
-                focus={paramField === 3}
-                maxWidth={inputMax}
-              />
-            </Box>
-          </Box>
+          ))}
         </Box>
       )}
     </ModalFrame>

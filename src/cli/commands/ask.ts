@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { Command } from 'commander';
+import { Command, InvalidArgumentError } from 'commander';
+import { parseChatParamsJson } from '../../api/chatParams.js';
 import {
   appendUserAndAssistant,
   createEmptyChat,
@@ -52,7 +53,17 @@ interface AskOptions {
   codeInterpreter?: boolean;
   temperature?: number;
   maxTokens?: number;
+  params?: string;
+  reasoningEffort?: string;
+  think?: boolean | string;
   json?: boolean;
+}
+
+function parseThinking(value: string): boolean | string {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true' || normalized === 'false') return normalized === 'true';
+  if (['low', 'medium', 'high', 'max'].includes(normalized)) return normalized;
+  throw new InvalidArgumentError('Expected true, false, low, medium, high, or max.');
 }
 
 async function resolveFileAttachment(
@@ -147,9 +158,13 @@ export function registerAskCommand(program: Command): void {
     .option('--code-interpreter', 'Enable OpenWebUI code interpreter')
     .option('--temperature <number>', 'Sampling temperature', parseFloat)
     .option('--max-tokens <number>', 'Maximum completion tokens', parseInt)
+    .option('--params <json>', 'Model parameter overrides as a JSON object')
+    .option('--reasoning-effort <level>', 'Reasoning effort supported by the model')
+    .option('--think <value>', 'Ollama thinking: true, false, low, medium, high, or max', parseThinking)
     .option('--json', 'Output JSON summary')
     .action(async (promptParts: string[], opts: AskOptions, cmd: Command) => {
       opts = cmd.optsWithGlobals<AskOptions>();
+      const paramOverrides = opts.params !== undefined ? parseChatParamsJson(opts.params) : {};
       const globals = cmd.optsWithGlobals<GlobalCliOptions>();
       const { client, connection } = await createClientFromOptions(globals);
 
@@ -228,12 +243,18 @@ export function registerAskCommand(program: Command): void {
         ...newAttachments,
       ].map((attachment) => [`${attachment.type}:${attachment.id}`, attachment])).values());
 
-      const params: ChatParams = { ...existingChatObj?.params };
+      const params: ChatParams = { ...existingChatObj?.params, ...paramOverrides };
       if (opts.temperature !== undefined && !Number.isNaN(opts.temperature)) {
         params.temperature = opts.temperature;
       }
       if (opts.maxTokens !== undefined && !Number.isNaN(opts.maxTokens)) {
         params.max_tokens = opts.maxTokens;
+      }
+      if (opts.reasoningEffort !== undefined) {
+        params.reasoning_effort = opts.reasoningEffort;
+      }
+      if (opts.think !== undefined) {
+        params.think = opts.think;
       }
       const mergedParams = buildCompletionParams(params, userSettings, modelMeta);
 

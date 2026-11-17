@@ -1,5 +1,5 @@
-import React from 'react';
-import { Box, Text } from 'ink';
+import React, { useRef } from 'react';
+import { Box, Text, measureElement, type DOMElement } from 'ink';
 import type { ChatAttachment } from '../../api/types.js';
 import {
   SLASH_COMMANDS,
@@ -9,6 +9,7 @@ import {
   type SlashCompletionState,
 } from '../utils/keyboard.js';
 import { getPanelBorderProps } from '../utils/panelTheme.js';
+import { useMouse } from '../utils/useMouse.js';
 import { TextInput } from './TextInput.js';
 
 export {
@@ -32,6 +33,8 @@ export interface ComposerProps {
   focused: boolean;
   isStreaming: boolean;
   isTemporary?: boolean;
+  reasoningEffort?: string;
+  onToggleReasoningEffort?: () => void;
   attachments: ChatAttachment[];
   queuedMessages?: QueuedMessage[];
   slashCompletion?: SlashCompletionState | null;
@@ -70,11 +73,23 @@ export function Composer({
   focused,
   isStreaming,
   isTemporary = false,
+  reasoningEffort,
+  onToggleReasoningEffort,
   attachments,
   queuedMessages = [],
   slashCompletion,
   width,
 }: ComposerProps): React.JSX.Element {
+  const reasoningRef = useRef<DOMElement>(null);
+  useMouse((event) => {
+    if (event.action !== 'press' || event.button !== 0 || !reasoningRef.current) return;
+    const rect = measureElement(reasoningRef.current);
+    if (event.x > rect.x && event.x <= rect.x + rect.width &&
+        event.y > rect.y && event.y <= rect.y + rect.height) {
+      onToggleReasoningEffort?.();
+    }
+  }, { isActive: Boolean(onToggleReasoningEffort) });
+
   const completionActive = Boolean(
     slashCompletion &&
       slashCompletion.matches.length > 0 &&
@@ -94,6 +109,9 @@ export function Composer({
   const activeCommand = activeIndex >= 0 ? allMatches[activeIndex] : undefined;
   const height = getComposerHeight(value, attachments, queuedMessages.length);
   const innerWidth = Math.max(16, width - 4);
+  const reasoningLabel = `[Reasoning: ${reasoningEffort ?? 'default'}]`;
+  const reasoningWidth = onToggleReasoningEffort ? Math.min(reasoningLabel.length, innerWidth - 12) : 0;
+  const inputWidth = Math.max(8, innerWidth - 2 - (reasoningWidth ? reasoningWidth + 1 : 0));
   const overflowQueuedCount =
     queuedMessages.length > MAX_VISIBLE_QUEUE_ROWS
       ? queuedMessages.length - (MAX_VISIBLE_QUEUE_ROWS - 1)
@@ -166,7 +184,7 @@ export function Composer({
         <Text bold color={focused ? (isTemporary ? 'yellow' : 'cyan') : 'gray'}>
           {'❯ '}
         </Text>
-        <Box width={Math.max(8, innerWidth - 2)} height={1}>
+        <Box width={inputWidth} height={1}>
           <TextInput
             value={value}
             onChange={onChange}
@@ -181,9 +199,14 @@ export function Composer({
                   : 'Message or /help for shortcuts'
             }
             focus={focused}
-            maxWidth={Math.max(8, innerWidth - 2)}
+            maxWidth={inputWidth}
           />
         </Box>
+        {onToggleReasoningEffort && (
+          <Box ref={reasoningRef} width={reasoningWidth} height={1} marginLeft={1} flexShrink={0}>
+            <Text color="cyan" bold wrap="truncate-end">{reasoningLabel}</Text>
+          </Box>
+        )}
       </Box>
 
       {matchingCommands.length > 0 && (

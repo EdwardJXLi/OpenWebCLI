@@ -84,10 +84,32 @@ describe('ask command', () => {
     assert.equal(completion?.chat_id, undefined);
   });
 
+  it('forwards typed model parameter overrides and retains account defaults', async () => {
+    let completion: Record<string, any> | undefined;
+    const params = {
+      top_p: 0.8,
+      seed: 0,
+      think: false,
+      reasoning_effort: 'high',
+      stop: ['END', '\n'],
+      stream_response: false,
+      custom_params: { thinking: { type: 'enabled', budget_tokens: 4096 } },
+    };
+    const result = await runAsk(['--temporary', '--params', JSON.stringify(params), '--json'], (_method, url, body) => {
+      if (url === '/api/chat/completions') {
+        completion = body;
+        return { value: { choices: [{ message: { content: 'Configured answer' } }] } };
+      }
+    });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(completion?.params, { temperature: 0.9, max_tokens: 15, ...params });
+  });
+
   it('continues saved chats with stored sampling parameters and RAG attachments', async () => {
     let completion: Record<string, any> | undefined;
     const existing = {
-      id: 'saved', title: 'Saved', models: ['model'], params: { temperature: 0.2, top_p: 0.7 },
+      id: 'saved', title: 'Saved', models: ['model'],
+      params: { temperature: 0.2, top_p: 0.7, seed: 42, reasoning_effort: 'low', think: true },
       files: [
         { type: 'collection', id: 'knowledge' },
         { type: 'file', id: 'uploaded-image', name: 'screenshot.png' },
@@ -103,7 +125,11 @@ describe('ask command', () => {
         },
       },
     };
-    const result = await runAsk(['--chat', 'saved', '--max-tokens', '7', '--json'], (method, url, body) => {
+    const result = await runAsk([
+      '--chat', 'saved',
+      '--params', JSON.stringify({ temperature: 0.5, top_p: 0.8, max_tokens: 12, reasoning_effort: 'medium', think: 'low' }),
+      '--temperature', '0.3', '--max-tokens', '7', '--reasoning-effort', 'xhigh', '--think', 'high', '--json',
+    ], (method, url, body) => {
       if (url === '/api/chat/completions') { completion = body; return { value: { status: true } }; }
       if (url.startsWith('/api/tasks/')) return { value: { task_ids: [] } };
       if (method === 'GET' && url === '/api/v1/chats/saved') return { value: {
@@ -115,9 +141,44 @@ describe('ask command', () => {
     });
     assert.equal(result.code, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).content, 'continued', JSON.stringify({ result, completion }));
-    assert.deepEqual(completion?.params, { temperature: 0.2, top_p: 0.7, max_tokens: 7 });
+    assert.deepEqual(completion?.params, {
+      temperature: 0.3, top_p: 0.8, seed: 42, reasoning_effort: 'xhigh', think: 'high', max_tokens: 7,
+    });
     assert.deepEqual(completion?.files.map((file: { id: string }) => file.id), ['knowledge', 'document']);
   });
+
+  for (const [option, value] of [
+    ['--params', '{invalid'],
+    ['--params', 'null'],
+    ['--params', '[]'],
+    ['--params', '42'],
+    ['--think', 'enabled'],
+  ] as const) {
+    it(`rejects invalid ${option} value ${JSON.stringify(value)} before requesting completion`, async () => {
+      let completionCalled = false;
+      const result = await runAsk([option, value, '--json'], (_method, url) => {
+        if (url === '/api/chat/completions') completionCalled = true;
+      });
+      assert.equal(result.code, 1);
+      assert.equal(completionCalled, false);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, option === '--think' ? /Expected true, false/ : /JSON/);
+    });
+  }
+
+  for (const [value, expected] of [['true', true], ['false', false], ['max', 'max']] as const) {
+    it(`forwards --think ${value} with its correct type`, async () => {
+      let completion: Record<string, any> | undefined;
+      const result = await runAsk(['--temporary', '--think', value, '--json'], (_method, url, body) => {
+        if (url === '/api/chat/completions') {
+          completion = body;
+          return { value: { choices: [{ message: { content: 'Answer' } }] } };
+        }
+      });
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(completion?.params.think, expected);
+    });
+  }
 
   it('fails on persisted provider errors without emitting a successful JSON result', async () => {
     let completion: Record<string, any> = {};

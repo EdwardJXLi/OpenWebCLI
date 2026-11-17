@@ -1369,7 +1369,7 @@ export function ChatView({
         stepMessage(1);
         return;
       }
-      if (input === 't') {
+      if (input === 't' && !key.ctrl && !key.meta && !key.super) {
         setShowReasoning((v) => !v);
         setTraceOverrides((prev) => dropTraceOverrides(prev, 'think:'));
         return;

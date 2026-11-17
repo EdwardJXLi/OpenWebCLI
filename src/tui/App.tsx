@@ -103,14 +103,15 @@ export interface AppProps {
 }
 
 const DEFAULT_TOOLTIP =
-  'Ctrl+K: commands  Ctrl+P: models  Ctrl+O: open chat  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
+  'Ctrl+K: commands  Ctrl+P: models  Alt+T: reasoning  Ctrl+O: open chat  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
 const TEMP_TOOLTIP =
-  'Ctrl+T / /temp: exit temp  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
+  'Ctrl+T / /temp: exit temp  Alt+T: reasoning  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
 const TEMP_ENFORCED_TOOLTIP =
-  'Temporary chat enforced  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
+  'Temporary chat enforced  Alt+T: reasoning  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
 const STREAMING_TOOLTIP =
-  'Ctrl+C / Esc: cancel generation  Enter: queue message';
+  'Ctrl+C / Esc: cancel generation  Enter: queue message  Alt+T: reasoning';
 const NOTICE_TIMEOUT_MS = 4000;
+const REASONING_EFFORTS = ['default', 'low', 'medium', 'high'];
 
 const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'new_chat', label: 'New Chat', shortcut: 'Ctrl+N' },
@@ -119,6 +120,7 @@ const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'models', label: 'Select Model', shortcut: 'Ctrl+P' },
   { id: 'system', label: 'Edit System Prompt', shortcut: '/system' },
   { id: 'params', label: 'Edit Model Parameters', shortcut: '/params' },
+  { id: 'reasoning', label: 'Cycle Reasoning Effort', shortcut: 'Alt+T' },
   { id: 'rag', label: 'Attach Files & Knowledge Bases (RAG)', shortcut: '/knowledge' },
   { id: 'paste_image', label: 'Paste Image', shortcut: 'Ctrl+V' },
   { id: 'prompts', label: 'Insert Prompt Template', shortcut: '/prompt' },
@@ -316,6 +318,20 @@ export function App({
     settingsSaveRef.current = save.catch(() => {});
     runAction(() => save);
   }, [client, runAction]);
+
+  const changeReasoningEffort = useCallback((requested?: string) => {
+    if (!readyRef.current || chatLoadingRef.current) {
+      flashNotice('Wait for the chat to finish loading.');
+      return;
+    }
+    const { reasoning_effort: current, ...rest } = currentSettingsRef.current.params;
+    const index = REASONING_EFFORTS.indexOf(current ?? 'default');
+    const effort = requested ?? REASONING_EFFORTS[(index + 1) % REASONING_EFFORTS.length]!;
+    const params = effort === 'default' ? rest : { ...rest, reasoning_effort: effort };
+    setChatParams(params);
+    updateChatSettings({ params });
+    flashNotice(`Reasoning effort: ${effort}`);
+  }, [flashNotice, updateChatSettings]);
 
   const finishToolInteraction = useCallback((response: ToolInteractionResponse) => {
     pendingToolRef.current?.(response);
@@ -1350,6 +1366,9 @@ export function App({
         case 'params':
           setModal({ kind: 'model', tab: 'params' });
           break;
+        case 'reasoning':
+          changeReasoningEffort();
+          break;
         case 'rag':
           setModal({ kind: 'rag', tab: 'knowledge' });
           break;
@@ -1386,7 +1405,7 @@ export function App({
           break;
       }
     },
-    [startNewChat, openActiveChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout, runAction, pasteClipboardImage],
+    [startNewChat, openActiveChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout, runAction, pasteClipboardImage, changeReasoningEffort],
   );
 
   const resolveActiveModelId = useCallback((): string | undefined => {
@@ -1510,7 +1529,7 @@ export function App({
             return;
           case '/help':
             flashNotice(
-              'Shortcuts: Ctrl+K palette | Ctrl+P models | Ctrl+O /open chat in browser | Ctrl+V paste image | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
+              'Shortcuts: Ctrl+K palette | Ctrl+P models | Alt+T reasoning | Ctrl+O /open chat in browser | Ctrl+V paste image | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
             );
             return;
           case '/model':
@@ -1545,6 +1564,9 @@ export function App({
             return;
           case '/params':
             setModal({ kind: 'model', tab: 'params' });
+            return;
+          case '/reasoning':
+            changeReasoningEffort(arg || undefined);
             return;
           case '/attach':
             if (!readyRef.current || chatLoadingRef.current) {
@@ -1680,6 +1702,7 @@ export function App({
       connection.profileName,
       updateChatSettings,
       pasteClipboardImage,
+      changeReasoningEffort,
     ],
   );
 
@@ -1913,6 +1936,10 @@ export function App({
       }
       if (key.ctrl && input === 'v' && focus === 'composer') {
         void pasteClipboardImage();
+        return;
+      }
+      if (key.meta && input === 't' && !key.ctrl && !key.super) {
+        changeReasoningEffort();
         return;
       }
       if (
@@ -2409,6 +2436,8 @@ export function App({
             focused={focus === 'composer'}
             isStreaming={isStreaming}
             isTemporary={isTemporary}
+            reasoningEffort={chatParams.reasoning_effort}
+            onToggleReasoningEffort={changeReasoningEffort}
             attachments={attachments}
             queuedMessages={queuedMessages}
             slashCompletion={slashCompletion}

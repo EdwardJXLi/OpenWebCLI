@@ -43,6 +43,7 @@ export const SLASH_COMMANDS = [
   '/model',
   '/system',
   '/params',
+  '/reasoning',
   '/attach',
   '/paste',
   '/knowledge',

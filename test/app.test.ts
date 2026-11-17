@@ -641,18 +641,118 @@ it('preserves queued messages and the typed draft when generation is cancelled',
   } finally { first.resolve(); await terminal.flush(); terminal.close(); }
 });
 
-it('persists system prompt and parameter edits without sending a message', async () => {
-  const { client, saved } = mockClient();
+it('persists system prompt and model parameter edits and uses them for completions', async () => {
+  const { client, saved, requests } = mockClient();
   const terminal = await renderApp(client, 'A');
   try {
     await send(terminal, '/system Saved system prompt');
     await send(terminal, '/params');
     await terminal.input('\x15');
     await terminal.input('0.7');
+    for (let index = 0; index < 4; index += 1) await terminal.input('\x1b[B');
+    await terminal.input('high');
+    await terminal.input('\x1b[B');
+    await terminal.input('false');
     await terminal.input('\r');
     await terminal.flush();
     assert.equal(saved.get('A')?.chat.system, 'Saved system prompt');
     assert.equal(saved.get('A')?.chat.params?.temperature, 0.7);
+    assert.equal(saved.get('A')?.chat.params?.reasoning_effort, 'high');
+    assert.equal(saved.get('A')?.chat.params?.think, false);
+    assert.equal(requests.length, 0);
+    await send(terminal, 'Use these settings');
+    assert.deepEqual(requests[0]?.params, { temperature: 0.7, reasoning_effort: 'high', think: false });
+  } finally { terminal.close(); }
+});
+
+it('cycles reasoning effort from the composer and sets it by command without sending the draft', async () => {
+  const { client, saved, requests } = mockClient({
+    getUserSettings: async () => ({ ui: { params: { reasoning_effort: 'medium' } } }),
+  });
+  saved.get('A')!.chat.params = { temperature: 0.4 };
+  const terminal = await renderApp(client, 'A');
+  try {
+    await terminal.input('Unsent draft');
+    for (const effort of ['low', 'medium', 'high', 'default']) {
+      const rows = stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-30);
+      const row = rows.findIndex(line => line.includes('[Reasoning:'));
+      assert.ok(row >= 0);
+      for (const action of ['press', 'release'] as const) {
+        mouseEmitter.emit('mouse', { action, button: 0, x: rows[row]!.indexOf('[Reasoning:') + 2, y: row + 1 });
+        await terminal.flush();
+      }
+      assert.equal(saved.get('A')!.chat.params?.reasoning_effort, effort === 'default' ? undefined : effort);
+      assert.equal(saved.get('A')!.chat.params?.temperature, 0.4);
+      assert.ok(terminal.output().includes('Unsent draft'));
+    }
+    assert.equal(requests.length, 0);
+    await terminal.input('\x15');
+    await terminal.input('/rea');
+    await terminal.input('\t');
+    await terminal.input('\r');
+    assert.equal(saved.get('A')!.chat.params?.reasoning_effort, 'low');
+    await send(terminal, '/reasoning xhigh');
+    assert.equal(requests.length, 0);
+    await send(terminal, 'Use more reasoning');
+    assert.deepEqual(requests[0]?.params, { temperature: 0.4, reasoning_effort: 'xhigh' });
+    await send(terminal, '/reasoning default');
+    await send(terminal, 'Use inherited reasoning');
+    assert.deepEqual(requests[1]?.params, { temperature: 0.4, reasoning_effort: 'medium' });
+  } finally { terminal.close(); }
+});
+
+it('changes reasoning effort during a temporary response for the next message', async () => {
+  const first = Promise.withResolvers<void>();
+  const requests: ChatCompletionRequest[] = [];
+  const { client, saved } = mockClient({
+    runTemporaryChatCompletion: async (payload) => {
+      requests.push(payload);
+      if (requests.length === 1) await first.promise;
+      return { mode: 'sse' };
+    },
+  });
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, '/temp');
+    await send(terminal, 'First');
+    await send(terminal, '/reasoning high');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]?.params?.reasoning_effort, undefined);
+    first.resolve();
+    await terminal.flush();
+    await send(terminal, 'Second');
+    assert.equal(requests[1]?.params?.reasoning_effort, 'high');
+    assert.equal(saved.size, 1);
+  } finally { first.resolve(); await terminal.flush(); terminal.close(); }
+});
+
+it('cycles reasoning effort with Alt+T while preserving the draft and reasoning visibility', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
+  const assistant = turn.chat.history.messages[turn.assistantMessageId]!;
+  assistant.content = 'Answer';
+  assistant.reasoning_content = 'A detailed explanation of the reasoning.';
+  assistant.done = true;
+  const { client, saved, requests } = mockClient();
+  saved.set('A', chatRecord('A', turn.chat));
+  const terminal = await renderApp(client, 'A');
+  try {
+    await terminal.input('Unsent draft');
+    for (const effort of ['low', 'medium', 'high', 'default']) {
+      terminal.clearOutput();
+      await terminal.input('\x1bt');
+      assert.equal(saved.get('A')!.chat.params?.reasoning_effort, effort === 'default' ? undefined : effort);
+      assert.ok(terminal.output().includes('Unsent draft'));
+    }
+    await terminal.input('\t');
+    await terminal.input('\t');
+    terminal.clearOutput();
+    await terminal.input('\x1bt');
+    assert.equal(saved.get('A')!.chat.params?.reasoning_effort, 'low');
+    assert.ok(terminal.output().includes('◇ Thinking'));
+    await terminal.input('t');
+    assert.ok(terminal.output().includes(assistant.reasoning_content));
+    assert.equal(saved.get('A')!.chat.params?.reasoning_effort, 'low');
+    assert.equal(requests.length, 0);
   } finally { terminal.close(); }
 });
 
