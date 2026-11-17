@@ -234,6 +234,8 @@ export interface ChatViewProps {
   isTemporary?: boolean;
   focused: boolean;
   allowArrowScroll?: boolean;
+  editLastMessageOnUp?: boolean;
+  onStartEditing?: () => void;
   externalScroll?: { seq: number; delta: number };
   originX?: number;
   originY?: number;
@@ -258,6 +260,8 @@ export function ChatView({
   isTemporary = false,
   focused,
   allowArrowScroll = false,
+  editLastMessageOnUp = false,
+  onStartEditing,
   externalScroll,
   originX,
   originY,
@@ -315,6 +319,9 @@ export function ChatView({
 
   const safeMsgIdx = Math.min(selectedMsgIdx, Math.max(0, messages.length - 1));
   const selectedMsg = messages[safeMsgIdx];
+  const lastEditableMsgIdx = editLastMessageOnUp && !isStreaming
+    ? messages.findLastIndex((message) => message.role === 'user')
+    : -1;
   const innerWidth = Math.max(24, width - 4);
   const contentWidth = Math.max(20, innerWidth - 4);
   const previewHeight = Math.max(1, Math.min(12, height - 7));
@@ -1260,7 +1267,7 @@ export function ChatView({
 
   useInput(
     (input, key) => {
-      if (isSgrMouseInput(input)) {
+      if (isSgrMouseInput(input) || key.eventType === 'release') {
         return;
       }
 
@@ -1274,6 +1281,18 @@ export function ChatView({
         if (key.escape) {
           setEditingId(null);
         }
+        return;
+      }
+
+      if (
+        key.upArrow && !focused && lastEditableMsgIdx >= 0 &&
+        !key.ctrl && !key.meta && !key.shift && !key.super
+      ) {
+        const message = messages[lastEditableMsgIdx]!;
+        setSelectedMsgIdx(lastEditableMsgIdx);
+        setEditingId(message.id);
+        setEditDraft(getMessageText(message));
+        onStartEditing?.();
         return;
       }
 
@@ -1416,7 +1435,9 @@ export function ChatView({
   const footerText = activeSourceRange
     ? footerBudget >= 33 ? '↑/↓:sources Enter:open s:collapse' : '↑/↓:sources s:collapse'
     : !focused
-      ? '↑/↓:scroll  Tab:focus chat'
+      ? lastEditableMsgIdx >= 0
+        ? '↑:edit last  ↓:scroll  Tab:focus chat'
+        : '↑/↓:scroll  Tab:focus chat'
       : footerBudget >= 70
         ? '↑/↓:msg j/k:scroll ←/→:branch r:regen e:edit c:copy t:think d:tool s:src'
         : footerBudget >= 56

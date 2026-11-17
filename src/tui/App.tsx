@@ -2306,6 +2306,8 @@ export function App({
               isTemporary={isTemporary}
               focused={focus === 'chat'}
               allowArrowScroll={focus === 'composer' && modal === null}
+              editLastMessageOnUp={focus === 'composer' && composerValue === '' && isReady && !isLoadingChat}
+              onStartEditing={() => setFocus('chat')}
               externalScroll={chatScrollRequest}
               originX={sidebarWidth + 1}
               originY={statusHeight + 1}

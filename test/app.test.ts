@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { App } from '../src/tui/App.js';
 import { OpenWebUIClient } from '../src/api/client.js';
-import { appendUserAndAssistant, createEmptyChat } from '../src/api/chatTree.js';
+import { appendUserAndAssistant, createEditedUserBranch, createEmptyChat, getActiveBranch } from '../src/api/chatTree.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import type { ChatObject, ChatResponse, SessionUser, ChatCompletionRequest } from '../src/api/types.js';
 import { renderTerminal } from './terminal.js';
@@ -93,6 +93,89 @@ it('navigates visible sources through the app keyboard focus path', async () => 
   } finally {
     terminal.close();
   }
+});
+
+it('edits the latest user message on the active branch with Up from an empty composer', async () => {
+  const first = appendUserAndAssistant(createEmptyChat(), 'First question', 'model');
+  first.chat.history.messages[first.assistantMessageId]!.content = 'First answer';
+  const last = appendUserAndAssistant(first.chat, 'Last question', 'model', {
+    files: [{ type: 'file', id: 'attached-file' }],
+  });
+  const alternate = createEditedUserBranch(last.chat, last.userMessageId, 'Other branch', 'model');
+  alternate.chat.history.currentId = last.assistantMessageId;
+  const { client, requests, saved } = mockClient();
+  saved.set('A', chatRecord('A', alternate.chat));
+  const terminal = await renderApp(client, 'A');
+  try {
+    terminal.clearOutput();
+    await terminal.input('\x1b[A');
+    assert.ok(terminal.output().includes('Edit: Last question'));
+    assert.equal(requests.length, 0);
+    await terminal.input(' revised');
+    await terminal.input('\r');
+    assert.deepEqual(requests[0]?.messages, [
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: 'First answer' },
+      { role: 'user', content: 'Last question revised' },
+    ]);
+    const chat = saved.get('A')!.chat;
+    const edited = getActiveBranch(chat).at(-2)!;
+    assert.notEqual(edited.id, last.userMessageId);
+    assert.deepEqual(edited.files, [{ type: 'file', id: 'attached-file' }]);
+    assert.equal(chat.history.messages[last.userMessageId]?.content, 'Last question');
+    assert.equal(chat.history.messages[alternate.userMessageId]?.content, 'Other branch');
+  } finally { terminal.close(); }
+});
+
+it('preserves a composer draft and allows cancelling an edit opened with Up', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Original question', 'model');
+  const { client, requests, saved } = mockClient();
+  saved.set('A', chatRecord('A', turn.chat));
+  const terminal = await renderApp(client, 'A');
+  try {
+    await terminal.input('Unsent draft');
+    terminal.clearOutput();
+    await terminal.input('\x1b[A');
+    await terminal.input(' continued');
+    assert.ok(terminal.output().includes('Unsent draft continued'));
+    assert.ok(!terminal.output().includes('Edit:'));
+    await terminal.input('\x15');
+    await terminal.input('\x1b[A');
+    assert.ok(terminal.output().includes('Edit: Original question'));
+    await terminal.input(' changed');
+    terminal.clearOutput();
+    await terminal.input('\x1b');
+    assert.ok(!terminal.output().includes('Edit:'));
+    assert.equal(requests.length, 0);
+    assert.equal(saved.get('A')!.chat.history.messages[turn.userMessageId]?.content, 'Original question');
+    await terminal.input('\x03');
+    await send(terminal, 'Next question');
+    assert.equal(requests[0]?.messages.at(-1)?.content, 'Next question');
+  } finally { terminal.close(); }
+});
+
+it('keeps the composer usable after Up in a new chat or while a response is streaming', async () => {
+  const completion = Promise.withResolvers<void>();
+  const requests: ChatCompletionRequest[] = [];
+  const { client } = mockClient({
+    runPersistedChatCompletion: async (payload) => {
+      requests.push(payload);
+      if (requests.length === 1) await completion.promise;
+      return { mode: 'sse' };
+    },
+  });
+  const terminal = await renderApp(client);
+  try {
+    await terminal.input('\x1b[A');
+    await send(terminal, 'First question');
+    assert.equal(requests[0]?.messages.at(-1)?.content, 'First question');
+    await terminal.input('\x1b[A');
+    await send(terminal, 'Queued question');
+    assert.equal(requests.length, 1);
+    completion.resolve();
+    await waitForTerminal(terminal, () => requests.length === 2);
+    assert.equal(requests[1]?.messages.at(-1)?.content, 'Queued question');
+  } finally { completion.resolve(); await terminal.flush(); terminal.close(); }
 });
 
 for (const temporary of [false, true]) {
