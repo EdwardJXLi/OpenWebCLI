@@ -179,6 +179,58 @@ it('ignores an image read after switching chats and preserves the prompt while p
   });
 });
 
+it('loads generated images through the client, displays download errors, and cancels when switching chats', async () => {
+  const previousEnv = { TERM: process.env.TERM, TMUX: process.env.TMUX, STY: process.env.STY };
+  process.env.TERM = 'xterm-kitty';
+  delete process.env.TMUX;
+  delete process.env.STY;
+  let pendingSignal: AbortSignal | undefined;
+  const requests: string[] = [];
+  const { client, saved } = mockClient({
+    getImageDataUrl: async (url, signal) => {
+      requests.push(url);
+      if (requests.length === 1) throw new Error('Image not found.');
+      pendingSignal = signal;
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Draw a cat', 'model');
+  turn.chat.history.messages[turn.assistantMessageId]!.files = [
+    { type: 'image', id: 'generated', name: 'cat.png', url: '/api/v1/files/generated/content' },
+  ];
+  saved.set('A', chatRecord('A', turn.chat));
+  const terminal = await renderApp(client, 'A');
+  const clickImage = async () => {
+    const rows = stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-30);
+    const row = rows.findIndex(line => line.includes('cat.png'));
+    assert.ok(row >= 0);
+    for (const action of ['press', 'release'] as const) {
+      mouseEmitter.emit('mouse', { action, button: 0, x: rows[row]!.indexOf('cat.png') + 1, y: row + 1 });
+      await terminal.flush();
+    }
+  };
+  try {
+    assert.deepEqual(requests, []);
+    await clickImage();
+    await waitForTerminal(terminal, () => terminal.output().includes('Image not found.'));
+    await clickImage();
+    await clickImage();
+    assert.equal(requests.length, 2);
+    assert.ok(requests.every(url => url === '/api/v1/files/generated/content'));
+    assert.equal(pendingSignal?.aborted, false);
+    await terminal.input('\x0e');
+    assert.equal(pendingSignal?.aborted, true);
+  } finally {
+    terminal.close();
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 it('opens the model picker with the advertised shortcut and uses the selection for the first message', async () => {
   const { client, requests, saved } = mockClient({
     listModels: async () => [{ id: 'model' }, { id: 'other-model', name: 'Other model' }],

@@ -3,6 +3,80 @@ import assert from 'node:assert/strict';
 import { OpenWebUIClient, type WebSocketLike } from '../src/api/client.js';
 import type { ChatMessageNode, StreamEvent, ToolInteractionRequest } from '../src/api/types.js';
 
+describe('OpenWebUIClient image loading', () => {
+  it('resolves generated image URLs and sends credentials only to the server origin', async () => {
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const bytes = Buffer.from([137, 80, 78, 71]);
+    const client = new OpenWebUIClient({
+      url: 'https://webui.example/app', token: 'test-token', headers: { 'X-Access-Key': 'test-key' },
+      fetchImpl: async (input, init) => {
+        requests.push({ url: String(input), init });
+        return new Response(bytes, { headers: { 'Content-Type': 'image/png; charset=binary' } });
+      },
+    });
+    for (const source of ['/api/v1/files/image/content', 'images/generated.png',
+      'https://webui.example/cache/image.png', 'https://images.example/image.png', '//images.example/image.png']) {
+      assert.equal(await client.getImageDataUrl(source), `data:image/png;base64,${bytes.toString('base64')}`);
+    }
+    assert.deepEqual(requests.map(({ url }) => url), [
+      'https://webui.example/api/v1/files/image/content', 'https://webui.example/app/images/generated.png',
+      'https://webui.example/cache/image.png', 'https://images.example/image.png', 'https://images.example/image.png',
+    ]);
+    requests.forEach(({ init }, index) => {
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get('Authorization'), index < 3 ? 'Bearer test-token' : null);
+      assert.equal(headers.get('X-Access-Key'), index < 3 ? 'test-key' : null);
+      assert.equal(init?.redirect, 'error');
+      assert.equal(init?.credentials, 'omit');
+    });
+  });
+
+  it('rejects unsupported URLs, failed downloads, empty images, and non-image responses', async () => {
+    let response = new Response('denied', { status: 403 });
+    const client = new OpenWebUIClient({ url: 'https://webui.example', fetchImpl: async () => response });
+    for (const source of ['file:///tmp/image.png', 'data:image/png;base64,AAAA', 'https://user:password@webui.example/image']) {
+      await assert.rejects(client.getImageDataUrl(source), /cannot be previewed/);
+    }
+    await assert.rejects(client.getImageDataUrl('/image'), /HTTP 403/);
+    response = new Response('<html>Sign in</html>', { headers: { 'Content-Type': 'text/html' } });
+    await assert.rejects(client.getImageDataUrl('/image'), /cannot be previewed/);
+    response = new Response('', { headers: { 'Content-Type': 'image/png' } });
+    await assert.rejects(client.getImageDataUrl('/image'), /cannot be previewed/);
+  });
+
+  it('limits downloads using both the declared size and streamed bytes', async () => {
+    for (const declaredSize of [true, false]) {
+      let cancelled = false;
+      const client = new OpenWebUIClient({ url: 'https://webui.example', fetchImpl: async () => new Response(
+        new ReadableStream({
+          pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); },
+          cancel() { cancelled = true; },
+        }),
+        { headers: { 'Content-Type': 'image/png', ...(declaredSize ? { 'Content-Length': String(21 * 1024 * 1024) } : {}) } },
+      ) });
+      await assert.rejects(client.getImageDataUrl('/image'), /exceeds 20 MiB/);
+      assert.equal(cancelled, true);
+    }
+  });
+
+  it('cancels pending image downloads', async () => {
+    const controller = new AbortController();
+    let started = false;
+    const client = new OpenWebUIClient({ url: 'https://webui.example', fetchImpl: async (_input, init) => {
+      started = true;
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    } });
+    const pending = client.getImageDataUrl('/image', controller.signal);
+    const rejected = assert.rejects(pending, { name: 'AbortError' });
+    controller.abort();
+    await rejected;
+    assert.equal(started, true);
+    await assert.rejects(client.getImageDataUrl('/image', controller.signal), { name: 'AbortError' });
+  });
+});
+
 describe('OpenWebUIClient folder pagination', () => {
   it('fetches all pages of folder chats beyond the 10-item page cap', async () => {
     const pagesSeen: string[] = [];

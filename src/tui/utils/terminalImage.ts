@@ -98,13 +98,13 @@ export async function renderKittyImage(dataUrl: string, options: KittyImageOptio
         if (error) {
           if (error.name === 'AbortError') reject(error);
           else if (error.code === 'ENOENT') reject(new Error('Image preview requires kitten from Kitty.'));
-          else reject(new Error('Could not render the attached image.'));
+          else reject(new Error('Could not render the image.'));
           return;
         }
         // icat can report decoding errors on stderr while returning a zero exit status.
         const commands = stdout.match(/\x1b_G[^\x1b]*\x1b\\/g);
         if (!commands) {
-          reject(new Error('Could not decode the attached image.'));
+          reject(new Error('Could not decode the image.'));
           return;
         }
         // Protocol replies must not enter the application's keyboard input stream.

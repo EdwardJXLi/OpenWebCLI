@@ -1618,6 +1618,55 @@ export class OpenWebUIClient {
     });
   }
 
+  async getImageDataUrl(source: string, signal?: AbortSignal): Promise<string> {
+    throwIfAborted(signal);
+    const url = new URL(source, `${this.baseUrl}/`);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('This image cannot be previewed.');
+    }
+    const maxBytes = 20 * 1024 * 1024;
+    const response = await this.fetchImpl(url.toString(), {
+      headers: url.origin === new URL(this.baseUrl).origin
+        ? this.buildHeaders({ Accept: 'image/*' }, true)
+        : { Accept: 'image/*' },
+      credentials: 'omit',
+      redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new ApiError(response.status, 'Could not load the image.', response.headers);
+    }
+    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    if (!contentType || !/^image\/(png|jpeg|gif|webp)$/.test(contentType)) {
+      await response.body?.cancel();
+      throw new Error('This image cannot be previewed.');
+    }
+    if (Number(response.headers.get('content-length')) > maxBytes) {
+      await response.body?.cancel();
+      throw new Error('Image preview exceeds 20 MiB.');
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('This image cannot be previewed.');
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        throwIfAborted(signal);
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) throw new Error('Image preview exceeds 20 MiB.');
+        chunks.push(value);
+      }
+    } finally {
+      await reader.cancel();
+      reader.releaseLock();
+    }
+    if (size === 0) throw new Error('This image cannot be previewed.');
+    return `data:${contentType};base64,${Buffer.concat(chunks, size).toString('base64')}`;
+  }
+
   async deleteFile(fileId: string): Promise<unknown> {
     return this.request(`/api/v1/files/${encodeURIComponent(fileId)}`, {
       method: 'DELETE',

@@ -192,6 +192,8 @@ export interface OutputItem {
   content?: OutputContentPart[];
   summary?: OutputContentPart[] | string;
   output?: OutputContentPart[];
+  files?: ChatAttachment[];
+  result?: string | null;
   code?: string;
   lang?: string;
   role?: string;

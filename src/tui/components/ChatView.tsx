@@ -3,6 +3,7 @@ import { randomInt } from 'node:crypto';
 import chalk from 'chalk';
 import { Box, Text, useApp, useInput, useStdout } from 'ink';
 import {
+  getMessageAttachments,
   getMessageReasoning,
   getMessageText,
   getMessageToolCalls,
@@ -238,6 +239,7 @@ export interface ChatViewProps {
   originY?: number;
   mouseActive?: boolean;
   serverUrl?: string;
+  loadImage?: (url: string, signal: AbortSignal) => Promise<string>;
   width: number;
   height: number;
   onEditUserMessage: (messageId: string, newContent: string) => void;
@@ -261,6 +263,7 @@ export function ChatView({
   originY,
   mouseActive = true,
   serverUrl,
+  loadImage,
   width,
   height,
   onEditUserMessage,
@@ -316,7 +319,7 @@ export function ChatView({
   useEffect(() => {
     const expanded = new Map<string, ChatAttachment>();
     for (const message of messages) {
-      message.files?.forEach((attachment, index) => {
+      getMessageAttachments(message).forEach((attachment, index) => {
         const key = `image:${message.id}:${index}`;
         if (attachment.type === 'image' && attachment.url && traceOverrides.get(key)) {
           expanded.set(key, attachment);
@@ -340,10 +343,13 @@ export function ChatView({
         columns: contentWidth, rows: previewHeight, controller: new AbortController(), hasPlacement: false,
       };
       runs.set(key, run);
-      void renderKittyImage(run.url, {
+      const dataUrl = run.url.startsWith('data:') ? Promise.resolve(run.url)
+        : loadImage ? loadImage(run.url, run.controller.signal)
+        : Promise.reject(new Error('This image cannot be loaded.'));
+      void dataUrl.then((url) => renderKittyImage(url, {
         columns: run.columns, rows: run.rows, imageId: run.imageId, signal: run.controller.signal,
         placement: useDirectImagePlacements ? 'direct' : 'unicode',
-      }).then((preview) => {
+      })).then((preview) => {
         if (run.controller.signal.aborted) return;
         const { graphics, ...image } = preview;
         if (useDirectImagePlacements) run.graphics = graphics;
@@ -356,7 +362,7 @@ export function ChatView({
         }));
       });
     }
-  }, [messages, traceOverrides, contentWidth, previewHeight, canRenderImages, stdout, useDirectImagePlacements]);
+  }, [messages, traceOverrides, contentWidth, previewHeight, canRenderImages, stdout, useDirectImagePlacements, loadImage]);
 
   useEffect(() => {
     const runs = imageRunsRef.current;
@@ -515,10 +521,11 @@ export function ChatView({
         ansi: `${prefixStyled}${tagStyled}${branchStyled}${ruleStyled}${timeStyled}`,
       });
 
-      if (msg.files && msg.files.length > 0) {
-        msg.files.forEach((attachment, fileIdx) => {
+      const attachments = getMessageAttachments(msg);
+      if (attachments.length > 0) {
+        attachments.forEach((attachment, fileIdx) => {
           const canPreview = attachment.type === 'image' && attachment.url;
-          const name = attachment.name ?? attachment.id;
+          const name = attachment.name ?? attachment.id ?? 'Image';
           const traceKey = `image:${msg.id}:${fileIdx}`;
           const isOpen = traceOverrides.get(traceKey) ?? false;
           lines.push({
@@ -526,7 +533,7 @@ export function ChatView({
             msgIdx: idx,
             traceKey: canPreview ? traceKey : undefined,
             traceOpen: isOpen,
-            ansi: chalk.magenta(`  ${canPreview && isOpen ? '┌─' : '📎'} Attached: ${canPreview ? chalk.underline(name) : name}`),
+            ansi: chalk.magenta(`  ${canPreview && isOpen ? '┌─' : '📎'} ${isAssistant && canPreview ? 'Generated' : 'Attached'}: ${canPreview ? chalk.underline(name) : name}`),
           });
           if (!canPreview || !isOpen) return;
           const preview = imagePreviews.get(traceKey);

@@ -239,6 +239,8 @@ export function App({
   const currentSettingsRef = useRef<ChatSettings>({ system: systemPrompt, params: chatParams, models: selectedModelId ? [selectedModelId] : [] });
   currentSettingsRef.current = { system: systemPrompt, params: chatParams, models: selectedModelId ? [selectedModelId] : [] };
 
+  const loadImage = useCallback((url: string, signal: AbortSignal) => client.getImageDataUrl(url, signal), [client]);
+
   const enqueueMessage = useCallback((item: QueuedMessage) => {
     const next = [...queuedMessagesRef.current, item];
     queuedMessagesRef.current = next;
@@ -2268,6 +2270,7 @@ export function App({
               originY={statusHeight + 1}
               mouseActive={modal === null}
               serverUrl={connection.url}
+              loadImage={loadImage}
               width={chatWidth}
               height={bodyHeight}
               onEditUserMessage={(msgId, newContent) => {

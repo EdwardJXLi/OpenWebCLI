@@ -809,6 +809,31 @@ export function isImageAttachment(attachment: ChatAttachment): boolean {
   return /\.(avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp)$/i.test(attachment.name ?? '');
 }
 
+export function getMessageAttachments(message: Pick<ChatMessageNode, 'files' | 'output'>): ChatAttachment[] {
+  const attachments = [...(message.files ?? [])];
+  for (const [index, item] of (message.output ?? []).entries()) {
+    const files = [...(item.files ?? [])];
+    if (item.type === 'image_generation_call' && item.result) {
+      const header = Buffer.from(item.result.slice(0, 16), 'base64');
+      const format = header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff ? 'jpeg'
+        : header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP' ? 'webp'
+        : header.toString('ascii', 0, 3) === 'GIF' ? 'gif' : 'png';
+      files.push({
+        type: 'image', id: item.id ?? `image-${index + 1}`,
+        name: `image-${index + 1}.${format === 'jpeg' ? 'jpg' : format}`,
+        url: `data:image/${format};base64,${item.result}`,
+      });
+    }
+    for (const file of files) {
+      if (!attachments.some((existing) => existing.type === file.type &&
+          (file.url ? existing.url === file.url : existing.id === file.id))) {
+        attachments.push(file);
+      }
+    }
+  }
+  return attachments;
+}
+
 export function getMessageReasoning(
   node: Pick<ChatMessageNode, 'reasoning_content' | 'output'>,
 ): string {

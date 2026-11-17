@@ -8,7 +8,7 @@ import { FeaturesToolsModal } from '../src/tui/components/modals/FeaturesToolsMo
 import { RagModal } from '../src/tui/components/modals/RagModal.js';
 import { ChatView } from '../src/tui/components/ChatView.js';
 import { appendUserAndAssistant, createEmptyChat, createRegenerateBranch, getActiveBranch } from '../src/api/chatTree.js';
-import type { OpenWebUIClient } from '../src/api/client.js';
+import { OpenWebUIClient } from '../src/api/client.js';
 import type { ChatAttachment } from '../src/api/types.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import { renderTerminal } from './terminal.js';
@@ -97,7 +97,8 @@ it('copies the entire selected message with c and keeps y as an alias', async ()
 });
 
 for (const zellij of [false, true]) {
-it(`expands and collapses images ${zellij ? 'inside Zellij' : 'in Kitty'} while preserving text selection`, { skip: process.platform === 'win32' }, async () => {
+for (const source of ['upload', 'generation', 'tool', 'response'] as const) {
+it(`expands and collapses ${source} images ${zellij ? 'inside Zellij' : 'in Kitty'} while preserving text selection`, { skip: process.platform === 'win32' }, async () => {
   const previousEnv = { TERM: process.env.TERM, TMUX: process.env.TMUX, STY: process.env.STY, ZELLIJ: process.env.ZELLIJ };
   process.env.TERM = 'xterm-kitty';
   delete process.env.TMUX;
@@ -106,7 +107,15 @@ it(`expands and collapses images ${zellij ? 'inside Zellij' : 'in Kitty'} while 
   else delete process.env.ZELLIJ;
   try {
     await withClipboardHelpers(async (directory) => {
+      const jpegResult = Buffer.from('ffd8ffe000104a4649460001', 'hex').toString('base64');
+      const firstName = source === 'response' ? 'image-1.png' : 'first.png';
+      const secondName = source === 'response' ? 'image-2.jpg' : 'second.png';
       await writeClipboardHelper(directory, 'kitten', `
+        if (${source === 'response'}) {
+          const assert = require('node:assert/strict');
+          assert.ok(process.argv.at(-1).endsWith('.jpeg'));
+          assert.equal(require('node:fs').readFileSync(process.argv.at(-1)).toString('base64'), '${jpegResult}');
+        }
         const id = Number(process.argv.find(arg => arg.startsWith('--image-id=')).split('=')[1]);
         const color = [id >>> 16 & 255, id >>> 8 & 255, id & 255].join(':');
         const escape = String.fromCharCode(27);
@@ -115,16 +124,34 @@ it(`expands and collapses images ${zellij ? 'inside Zellij' : 'in Kitty'} while 
           process.stdout.write(escape + '[38:2:' + color + 'm' + '\u{10eeee}' + String.fromCodePoint(row) + '\u0305\u0305' + escape + '[39m\\n');
         }
       `);
-      const url = `data:image/png;base64,${clipboardPng.toString('base64')}`;
-      const first: ChatAttachment = { type: 'image', id: 'first', name: 'first.png', url };
+      const url = source === 'upload' ? `data:image/png;base64,${clipboardPng.toString('base64')}`
+        : '/api/v1/files/generated/content';
+      const first: ChatAttachment = { type: 'image', id: 'first', name: 'first.png', url: source === 'upload' ? url : `${url}?image=first` };
       const second: ChatAttachment = { type: 'image', id: 'second', name: 'second.png', url };
+      const files: ChatAttachment[] = [first, { type: 'file', id: 'document', name: 'notes.txt' }, second];
       const turn = appendUserAndAssistant(createEmptyChat(), 'Describe these', 'model', {
-        files: [first, { type: 'file', id: 'document', name: 'notes.txt' }, second],
+        files: source === 'upload' ? files : [],
       });
+      const assistant = turn.chat.history.messages[turn.assistantMessageId]!;
+      if (source === 'tool') {
+        assistant.files = [first];
+        assistant.output = [{ type: 'function_call_output', files }];
+      }
+      if (source === 'response') assistant.output = [
+        { type: 'image_generation_call', id: 'ig_1', status: 'completed', result: clipboardPng.toString('base64') },
+        { type: 'image_generation_call', id: 'ig_2', status: 'completed', result: jpegResult },
+      ];
+      const requests: string[] = [];
+      const client = new OpenWebUIClient({ url: 'https://example.invalid', token: 'test-token', fetchImpl: async (input, init) => {
+        requests.push(String(input));
+        assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer test-token');
+        return new Response(clipboardPng, { headers: { 'Content-Type': 'image/png' } });
+      } });
       const copied: string[] = [];
       const viewProps = {
         chatKey: 'chat', chat: turn.chat, messages: getActiveBranch(turn.chat),
         isStreaming: false, focused: false, originX: 1, originY: 1, width: 80, height: 20,
+        loadImage: (url: string, signal: AbortSignal) => client.getImageDataUrl(url, signal),
         onEditUserMessage: () => {}, onRegenerateMessage: () => {},
         onSwitchBranch: () => {}, onCopyMessage: () => {},
         onCopySelection: (text: string) => { copied.push(text); },
@@ -132,9 +159,9 @@ it(`expands and collapses images ${zellij ? 'inside Zellij' : 'in Kitty'} while 
       const terminal = await renderTerminal(React.createElement(ChatView, viewProps));
       const attachmentPosition = () => {
         const rows = terminal.output().split('\n').slice(-20);
-        const row = rows.findIndex(line => line.includes('second.png'));
+        const row = rows.findIndex(line => line.includes(secondName));
         assert.ok(row >= 0);
-        return { x: rows[row]!.indexOf('second.png') + 1, y: row + 1 };
+        return { x: rows[row]!.indexOf(secondName) + 1, y: row + 1 };
       };
       const clickAttachment = async () => {
         const position = attachmentPosition();
@@ -144,6 +171,15 @@ it(`expands and collapses images ${zellij ? 'inside Zellij' : 'in Kitty'} while 
         }
       };
       try {
+        assert.deepEqual(requests, []);
+        if (source === 'generation') {
+          viewProps.messages = viewProps.messages.map(message => message.role === 'assistant' ? { ...message, files } : message);
+          terminal.clearOutput();
+          await terminal.rerender(React.createElement(ChatView, { ...viewProps, isStreaming: true }));
+        }
+        const frame = terminal.output().split('\n').slice(-20);
+        assert.equal(frame.filter(line => line.includes(firstName)).length, 1);
+        if (source !== 'upload') assert.ok(terminal.output().includes('Generated:'));
         await clickAttachment();
         const imageReady = () => zellij ? terminal.output().includes('\x1b_Ga=p,') : terminal.output().includes('\u{10eeee}');
         for (let attempt = 0; attempt < 100 && !imageReady(); attempt += 1) {
@@ -152,11 +188,12 @@ it(`expands and collapses images ${zellij ? 'inside Zellij' : 'in Kitty'} while 
         }
         const currentFrame = terminal.output().split('\n').slice(-20);
         assert.ok(imageReady());
+        assert.deepEqual(requests, source === 'upload' || source === 'response' ? [] : ['https://example.invalid/api/v1/files/generated/content']);
         if (!zellij) assert.ok(currentFrame.some(line => line.includes('\u{10eeee}')));
         assert.ok(currentFrame.some(line => line.includes('Describe these')));
         const imageId = terminal.output().match(/\x1b_Ga=[Tt],[^\x1b]*?i=(\d+)/)?.[1];
         assert.ok(imageId);
-        if (zellij) {
+        if (zellij && source === 'upload') {
           const messages = viewProps.messages.map(message => message.role === 'assistant'
             ? { ...message, content: Array.from({ length: 16 }, (_, index) => `Answer line ${index}`).join('\n'), done: true }
             : message);
@@ -190,7 +227,7 @@ it(`expands and collapses images ${zellij ? 'inside Zellij' : 'in Kitty'} while 
         mouseEmitter.emit('mouse', { action: 'motion', button: 0, x: x + 5, y });
         mouseEmitter.emit('mouse', { action: 'release', button: 0, x: x + 5, y });
         await terminal.flush();
-        assert.equal(copied[0], 'second');
+        assert.equal(copied[0], secondName.slice(0, 6));
       } finally { terminal.close(); }
     });
   } finally {
@@ -200,6 +237,7 @@ it(`expands and collapses images ${zellij ? 'inside Zellij' : 'in Kitty'} while 
     }
   }
 });
+}
 }
 
 it('keeps tools visible and selectable in the standard terminal modal size', async () => {

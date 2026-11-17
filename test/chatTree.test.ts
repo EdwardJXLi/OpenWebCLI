@@ -7,6 +7,7 @@ import {
   createEmptyChat,
   createRegenerateBranch,
   getActiveBranch,
+  getMessageAttachments,
   getMessageReasoning,
   getMessageText,
   getMessageToolCalls,
@@ -157,6 +158,36 @@ describe('chatTree helpers', () => {
         input: '{\n  "query": "news"\n}',
       },
     ]);
+  });
+
+  it('extracts generated images from base64 response results using their encoded format', () => {
+    for (const [format, signature] of [
+      ['png', '89504e470d0a1a0a'], ['jpeg', 'ffd8ffe000104a4649460001'],
+      ['webp', '524946460000000057454250'], ['gif', '474946383961'],
+    ]) {
+      const result = Buffer.from(signature!, 'hex').toString('base64');
+      const output = [{ type: 'image_generation_call', id: 'ig_1', status: 'completed', result }];
+      const images = getMessageAttachments({ output });
+      assert.deepEqual(images, [{
+        type: 'image', id: 'ig_1', name: `image-1.${format === 'jpeg' ? 'jpg' : format}`,
+        url: `data:image/${format};base64,${result}`,
+      }]);
+      assert.equal(output[0]!.result, result);
+    }
+  });
+
+  it('makes an image-only response previewable when generation finishes streaming', () => {
+    const result = Buffer.from('ffd8ffe000104a4649460001', 'hex').toString('base64');
+    let output = applyResponseStreamEvent(undefined, {
+      type: 'response.output_item.added', output_index: 0,
+      item: { type: 'image_generation_call', id: 'ig_1', status: 'in_progress', result: null },
+    });
+    assert.deepEqual(getMessageAttachments({ output }), []);
+    output = applyResponseStreamEvent(output, {
+      type: 'response.output_item.done', output_index: 0,
+      item: { type: 'image_generation_call', id: 'ig_1', status: 'completed', result },
+    });
+    assert.equal(getMessageAttachments({ output })[0]?.url, `data:image/jpeg;base64,${result}`);
   });
 
   it('applies Responses API stream events into OutputItem arrays', () => {
