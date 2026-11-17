@@ -10,6 +10,36 @@ import type { OpenWebUIClient } from '../src/api/client.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import { renderTerminal } from './terminal.js';
 
+it('copies the entire selected message with c and keeps y as an alias', async () => {
+  const question = 'Explain **Markdown**.\nInclude code.';
+  const answer = Array.from({ length: 12 }, (_, i) => `Line ${i}: **content**`).join('\n');
+  const turn = appendUserAndAssistant(createEmptyChat(), question, 'model');
+  const messages = getActiveBranch(turn.chat);
+  messages[1]!.content = answer;
+  const copied: string[] = [];
+  const props = {
+    chatKey: 'copy-chat', chat: turn.chat, messages,
+    isStreaming: false, focused: true, allowArrowScroll: true, width: 80, height: 10,
+    onEditUserMessage: () => {}, onRegenerateMessage: () => {}, onSwitchBranch: () => {},
+    onCopyMessage: (text: string) => { copied.push(text); },
+  };
+  const terminal = await renderTerminal(React.createElement(ChatView, props));
+  try {
+    await terminal.input('c');
+    assert.deepEqual(copied, [answer]);
+    await terminal.input('\x1b[H');
+    await terminal.input('c');
+    await terminal.input('y');
+    assert.deepEqual(copied, [answer, question, question]);
+    await terminal.input('\x03');
+    await terminal.rerender(React.createElement(ChatView, { ...props, focused: false }));
+    await terminal.input('c');
+    assert.deepEqual(copied, [answer, question, question]);
+  } finally {
+    terminal.close();
+  }
+});
+
 it('keeps tools visible and selectable in the standard terminal modal size', async () => {
   const selected: string[] = [];
   const terminal = await renderTerminal(React.createElement(FeaturesToolsModal, {

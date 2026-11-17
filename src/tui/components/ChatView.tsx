@@ -1111,7 +1111,7 @@ export function ChatView({
         onSwitchBranch(selectedMsg.id, 'next');
         return;
       }
-      if (input === 'y') {
+      if ((input === 'c' || input === 'y') && !key.ctrl && !key.meta) {
         onCopyMessage(getMessageText(selectedMsg));
         return;
       }
@@ -1134,11 +1134,11 @@ export function ChatView({
   const footerText = !focused
     ? '↑/↓:scroll  Tab:focus chat'
     : footerBudget >= 70
-      ? '↑/↓:msg j/k:scroll ←/→:branch r:regen e:edit y:copy t:think d:tool s:src'
+      ? '↑/↓:msg j/k:scroll ←/→:branch r:regen e:edit c:copy t:think d:tool s:src'
       : footerBudget >= 56
-        ? '↑/↓:msg ←/→:branch r:regen e:edit y:copy t:think d:tool'
+        ? '↑/↓:msg ←/→:branch r:regen e:edit c:copy t:think d:tool'
         : footerBudget >= 44
-          ? '↑/↓:msg ←/→:ver r:regen e:edit y:copy d:tool'
+          ? '↑/↓:msg ←/→:ver r:regen e:edit c:copy d:tool'
           : '↑/↓:msg ←/→ r:regen e:edit';
 
   return (
