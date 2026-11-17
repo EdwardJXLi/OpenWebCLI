@@ -9,6 +9,7 @@ import { ModalFrame } from './ModalFrame.js';
 export interface ChatMetaModalProps {
   client: OpenWebUIClient;
   chatId?: string;
+  isTemporary?: boolean;
   folders: FolderItem[];
   currentFolderId?: string | null;
   initialTab?: 'tags' | 'folder';
@@ -23,6 +24,7 @@ export interface ChatMetaModalProps {
 export function ChatMetaModal({
   client,
   chatId,
+  isTemporary,
   folders,
   currentFolderId,
   initialTab = 'tags',
@@ -42,12 +44,12 @@ export function ChatMetaModal({
   const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!chatId) return;
+    if (!chatId || isTemporary) return;
     void client
       .getChatTags(chatId)
       .then(setTags)
       .catch(() => setTags([]));
-  }, [client, chatId]);
+  }, [client, chatId, isTemporary]);
 
   const folderOptions: Array<{ id: string | null; name: string }> = [
     { id: null, name: '(No folder / root)' },
@@ -143,6 +145,16 @@ export function ChatMetaModal({
     Math.min(safeFolderIdx - Math.floor(maxFolderRows / 2), folderOptions.length - maxFolderRows),
   );
   const visibleFolders = folderOptions.slice(folderStart, folderStart + maxFolderRows);
+
+  if (isTemporary) {
+    return (
+      <ModalFrame title="Chat Tags & Folder" width={width} height={height}>
+        <Text dimColor wrap="truncate-end">
+          Temporary chats are not saved on the server and cannot be tagged or moved to a folder.
+        </Text>
+      </ModalFrame>
+    );
+  }
 
   if (!chatId) {
     return (

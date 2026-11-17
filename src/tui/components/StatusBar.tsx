@@ -9,6 +9,7 @@ export interface StatusBarProps {
   modelId?: string;
   chatTitle: string;
   folderName?: string;
+  isTemporary?: boolean;
   features: ChatFeatures;
   attachments: ChatAttachment[];
   selectedToolCount: number;
@@ -26,12 +27,14 @@ export function StatusBar({
   modelId,
   chatTitle,
   folderName,
+  isTemporary,
   features,
   attachments,
   selectedToolCount,
   width,
 }: StatusBarProps): React.JSX.Element {
   const badges: Array<{ label: string; color: string }> = [];
+  if (isTemporary) badges.push({ label: 'TEMP', color: 'yellow' });
   if (features.web_search) badges.push({ label: 'Web', color: 'blue' });
   if (features.code_interpreter) badges.push({ label: 'Code', color: 'yellow' });
   if (features.image_generation) badges.push({ label: 'Img', color: 'magenta' });

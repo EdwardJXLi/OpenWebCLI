@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import {
   buildCompletionFeatures,
   buildCompletionParams,
+  createTemporaryChatId,
   filterToolIds,
+  isTemporaryChatAllowed,
+  isTemporaryChatEnforced,
+  isTemporaryChatId,
   parseDefaultModels,
   resolveDefaultModelId,
   resolveModelDefaults,
 } from '../src/api/modelDefaults.js';
-import type { FolderItem, OpenWebUIModel } from '../src/api/types.js';
+import type { FolderItem, OpenWebUIModel, SessionUser } from '../src/api/types.js';
 
 describe('modelDefaults', () => {
   it('applies model defaultFeatureIds, toolIds, filterIds, and capabilities', () => {
@@ -267,5 +271,52 @@ describe('resolveDefaultModelId', () => {
       }),
       'custom-override',
     );
+  });
+});
+
+describe('temporary chat permissions and IDs', () => {
+  const baseUser: SessionUser = {
+    id: 'u1',
+    email: 'user@example.com',
+    name: 'User',
+    role: 'user',
+  };
+
+  it('allows admins even when temporary=false and never enforces temporary mode on admins', () => {
+    const admin: SessionUser = {
+      ...baseUser,
+      role: 'admin',
+      permissions: { chat: { temporary: false, temporary_enforced: true } },
+    };
+    assert.equal(isTemporaryChatAllowed(admin), true);
+    assert.equal(isTemporaryChatEnforced(admin), false);
+  });
+
+  it('enforces and restricts temporary chat based on non-admin user permissions', () => {
+    assert.equal(isTemporaryChatAllowed(baseUser), true);
+    assert.equal(isTemporaryChatEnforced(baseUser), false);
+
+    const disabled: SessionUser = {
+      ...baseUser,
+      permissions: { chat: { temporary: false, temporary_enforced: true } },
+    };
+    assert.equal(isTemporaryChatAllowed(disabled), false);
+    assert.equal(isTemporaryChatEnforced(disabled), false);
+
+    const enforced: SessionUser = {
+      ...baseUser,
+      permissions: { chat: { temporary: true, temporary_enforced: true } },
+    };
+    assert.equal(isTemporaryChatAllowed(enforced), true);
+    assert.equal(isTemporaryChatEnforced(enforced), true);
+  });
+
+  it('creates and recognizes temporary chat IDs', () => {
+    const id = createTemporaryChatId('sid-123');
+    assert.match(id, /^temporary:sid-123:[0-9a-f-]+$/i);
+    assert.equal(isTemporaryChatId(id), true);
+    assert.equal(isTemporaryChatId('local:abc'), true);
+    assert.equal(isTemporaryChatId('regular-chat-uuid'), false);
+    assert.equal(isTemporaryChatId(undefined), false);
   });
 });

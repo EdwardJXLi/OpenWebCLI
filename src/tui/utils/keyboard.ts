@@ -38,6 +38,7 @@ export function resolveCtrlCAction(state: CtrlCState): CtrlCAction {
 export const SLASH_COMMANDS = [
   '/help',
   '/new',
+  '/temp',
   '/model',
   '/system',
   '/params',

@@ -17,6 +17,8 @@ import {
   buildCompletionParams,
   buildPromptVariables,
   filterToolIds,
+  isTemporaryChatAllowed,
+  isTemporaryChatEnforced,
   resolveDefaultModelId,
   resolveModelDefaults,
 } from '../../api/modelDefaults.js';
@@ -32,6 +34,7 @@ interface AskOptions {
   system?: string;
   chat?: string;
   save?: boolean;
+  temporary?: boolean;
   stream: boolean;
   file?: string[];
   knowledge?: string[];
@@ -75,6 +78,7 @@ export function registerAskCommand(program: Command): void {
     .option('-s, --system <prompt>', 'System prompt override')
     .option('-c, --chat <id>', 'Continue an existing persisted chat ID')
     .option('--save', 'Save conversation as a new chat in OpenWebUI')
+    .option('-T, --temporary', 'Run in temporary chat mode without saving to the server')
     .option('--no-stream', 'Wait for full completion instead of streaming')
     .option('-f, --file <pathOrId...>', 'Local file path(s) to upload or existing file ID(s)')
     .option('-k, --knowledge <id...>', 'Knowledge collection ID(s) to attach for RAG')
@@ -104,6 +108,21 @@ export function registerAskCommand(program: Command): void {
           client.listTools().catch(() => null),
           opts.chat ? client.getChat(opts.chat) : Promise.resolve(null),
         ]);
+
+      const tempAllowed = isTemporaryChatAllowed(sessionUser);
+      const tempEnforced = isTemporaryChatEnforced(sessionUser);
+      if (opts.temporary && opts.save) {
+        throw new Error('Cannot combine --temporary with --save.');
+      }
+      if (opts.temporary && opts.chat) {
+        throw new Error('Cannot combine --temporary with --chat.');
+      }
+      if (opts.temporary && !tempAllowed) {
+        throw new Error('Temporary chats are disabled by server permissions.');
+      }
+      if (opts.save && tempEnforced) {
+        throw new Error('Cannot save chats when temporary chats are enforced by server policy.');
+      }
       if (existingChat) {
         void client.markChatRead(existingChat.id);
       }
@@ -171,6 +190,8 @@ export function registerAskCommand(program: Command): void {
       const shouldPersist = Boolean(opts.chat || opts.save);
       const needsServerLoop = Boolean(
         shouldPersist ||
+          opts.temporary ||
+          tempEnforced ||
           mergedToolIds.length > 0 ||
           mergedFeatures.web_search ||
           mergedFeatures.code_interpreter ||
@@ -211,68 +232,70 @@ export function registerAskCommand(program: Command): void {
       let sources: unknown[] | undefined;
 
       if (needsServerLoop) {
-        const isTempChat = !shouldPersist;
-        if (!chatId) {
-          const created = await client.createChat(chatObj);
-          chatId = created.id;
-        }
-
+        const useTemporary = !shouldPersist && tempAllowed;
         let printedLen = 0;
-        const result = await client.runPersistedChatCompletion(
-          {
-            model: modelId,
-            messages: completionMessages,
-            chat_id: chatId,
-            id: appended.assistantMessageId,
-            user_message: userNode,
-            model_item: modelMeta,
-            session_id: `owcli-${crypto.randomUUID()}`,
-            params: mergedParams,
-            features: mergedFeatures,
-            files: attachments.length > 0 ? attachments : undefined,
-            tool_ids: mergedToolIds.length > 0 ? mergedToolIds : undefined,
-            filter_ids: defaults.filterIds.length > 0 ? defaults.filterIds : undefined,
-            skill_ids: defaults.skillIds.length > 0 ? defaults.skillIds : undefined,
-            terminal_id: defaults.terminalId,
-            variables: buildPromptVariables(sessionUser),
-            background_tasks: !opts.chat && shouldPersist ? { title_generation: true } : undefined,
-          },
-          {
-            onChatUpdate: (updated) => {
-              const node = updated.chat?.history?.messages?.[appended.assistantMessageId];
-              if (!node) return;
-              const text = getMessageText(node);
-              if (opts.stream && !opts.json && text.length > printedLen) {
-                process.stdout.write(text.slice(printedLen));
-                printedLen = text.length;
-              }
-            },
-            onStreamEvent: (evt) => {
-              if (evt.type === 'delta') {
-                content += evt.content;
-                if (opts.stream && !opts.json) {
-                  process.stdout.write(evt.content);
-                }
-              } else if (evt.type === 'reasoning') {
-                reasoning += evt.content;
-              } else if (evt.type === 'sources') {
-                sources = evt.sources;
-              } else if (evt.type === 'usage') {
-                usage = evt.usage as Record<string, number>;
-              } else if (evt.type === 'error') {
-                throw new Error(evt.message);
-              }
-            },
-          },
-        );
 
-        if (result.mode === 'persisted') {
-          const msgNode = result.chat.chat?.history?.messages?.[appended.assistantMessageId];
-          if (msgNode) {
-            content = getMessageText(msgNode);
-            reasoning = getMessageReasoning(msgNode);
-            sources = msgNode.sources;
-            usage = msgNode.usage as Record<string, number> | undefined;
+        if (useTemporary) {
+          const result = await client.runTemporaryChatCompletion(
+            {
+              model: modelId,
+              messages: completionMessages,
+              id: appended.assistantMessageId,
+              user_message: userNode,
+              model_item: modelMeta,
+              params: mergedParams,
+              features: mergedFeatures,
+              files: attachments.length > 0 ? attachments : undefined,
+              tool_ids: mergedToolIds.length > 0 ? mergedToolIds : undefined,
+              filter_ids: defaults.filterIds.length > 0 ? defaults.filterIds : undefined,
+              skill_ids: defaults.skillIds.length > 0 ? defaults.skillIds : undefined,
+              terminal_id: defaults.terminalId,
+              variables: buildPromptVariables(sessionUser),
+            },
+            {
+              onNodeUpdate: (node) => {
+                const text = getMessageText({
+                  content: node.content ?? '',
+                  output: node.output,
+                });
+                if (opts.stream && !opts.json && text.length > printedLen) {
+                  process.stdout.write(text.slice(printedLen));
+                  printedLen = text.length;
+                }
+              },
+              onStreamEvent: (evt) => {
+                if (evt.type === 'delta') {
+                  content += evt.content;
+                  if (opts.stream && !opts.json) {
+                    process.stdout.write(evt.content);
+                  }
+                } else if (evt.type === 'reasoning') {
+                  reasoning += evt.content;
+                } else if (evt.type === 'sources') {
+                  sources = evt.sources;
+                } else if (evt.type === 'usage') {
+                  usage = evt.usage as Record<string, number>;
+                } else if (evt.type === 'error') {
+                  throw new Error(evt.message);
+                }
+              },
+            },
+          );
+
+          if (result.mode === 'socket') {
+            if (result.node.error && typeof result.node.error === 'object') {
+              throw new Error(result.node.error.content);
+            }
+            content = getMessageText({
+              content: result.node.content ?? '',
+              output: result.node.output,
+            });
+            reasoning = getMessageReasoning({
+              reasoning_content: result.node.reasoning_content,
+              output: result.node.output,
+            });
+            sources = result.node.sources;
+            usage = result.node.usage as Record<string, number> | undefined;
             if (opts.stream && !opts.json && content.length > printedLen) {
               process.stdout.write(content.slice(printedLen));
             }
@@ -281,24 +304,94 @@ export function registerAskCommand(program: Command): void {
             process.stdout.write('\n');
           }
         } else {
-          if (opts.stream && !opts.json) {
-            process.stdout.write('\n');
+          const isTempChat = !shouldPersist;
+          if (!chatId) {
+            const created = await client.createChat(chatObj);
+            chatId = created.id;
           }
-          if (shouldPersist) {
-            chatObj = updateMessageNode(chatObj, appended.assistantMessageId, {
-              content,
-              reasoning_content: reasoning || undefined,
-              sources: sources as never,
-              usage,
-              done: true,
-            });
-            await client.updateChat(chatId, chatObj);
-          }
-        }
 
-        if (isTempChat && chatId) {
-          await client.deleteChat(chatId).catch(() => {});
-          chatId = undefined;
+          const result = await client.runPersistedChatCompletion(
+            {
+              model: modelId,
+              messages: completionMessages,
+              chat_id: chatId,
+              id: appended.assistantMessageId,
+              user_message: userNode,
+              model_item: modelMeta,
+              session_id: `owcli-${crypto.randomUUID()}`,
+              params: mergedParams,
+              features: mergedFeatures,
+              files: attachments.length > 0 ? attachments : undefined,
+              tool_ids: mergedToolIds.length > 0 ? mergedToolIds : undefined,
+              filter_ids: defaults.filterIds.length > 0 ? defaults.filterIds : undefined,
+              skill_ids: defaults.skillIds.length > 0 ? defaults.skillIds : undefined,
+              terminal_id: defaults.terminalId,
+              variables: buildPromptVariables(sessionUser),
+              background_tasks: !opts.chat && shouldPersist ? { title_generation: true } : undefined,
+            },
+            {
+              onChatUpdate: (updated) => {
+                const node = updated.chat?.history?.messages?.[appended.assistantMessageId];
+                if (!node) return;
+                const text = getMessageText(node);
+                if (opts.stream && !opts.json && text.length > printedLen) {
+                  process.stdout.write(text.slice(printedLen));
+                  printedLen = text.length;
+                }
+              },
+              onStreamEvent: (evt) => {
+                if (evt.type === 'delta') {
+                  content += evt.content;
+                  if (opts.stream && !opts.json) {
+                    process.stdout.write(evt.content);
+                  }
+                } else if (evt.type === 'reasoning') {
+                  reasoning += evt.content;
+                } else if (evt.type === 'sources') {
+                  sources = evt.sources;
+                } else if (evt.type === 'usage') {
+                  usage = evt.usage as Record<string, number>;
+                } else if (evt.type === 'error') {
+                  throw new Error(evt.message);
+                }
+              },
+            },
+          );
+
+          if (result.mode === 'persisted') {
+            const msgNode = result.chat.chat?.history?.messages?.[appended.assistantMessageId];
+            if (msgNode) {
+              content = getMessageText(msgNode);
+              reasoning = getMessageReasoning(msgNode);
+              sources = msgNode.sources;
+              usage = msgNode.usage as Record<string, number> | undefined;
+              if (opts.stream && !opts.json && content.length > printedLen) {
+                process.stdout.write(content.slice(printedLen));
+              }
+            }
+            if (opts.stream && !opts.json) {
+              process.stdout.write('\n');
+            }
+          } else {
+            if (opts.stream && !opts.json) {
+              process.stdout.write('\n');
+            }
+            if (shouldPersist) {
+              chatObj = updateMessageNode(chatObj, appended.assistantMessageId, {
+                content,
+                reasoning_content: reasoning || undefined,
+                sources: sources as never,
+                usage,
+                done: true,
+              });
+              await client.updateChat(chatId, chatObj);
+            }
+          }
+
+          if (isTempChat && chatId) {
+            await client.deleteChat(chatId).catch(() => {});
+            chatId = undefined;
+          }
         }
       } else {
         for await (const evt of client.streamChatCompletion({

@@ -8,6 +8,7 @@ export interface RootProps {
   initialConnection: ResolvedConnection | null;
   initialChatId?: string;
   initialModelId?: string;
+  initialTemporary?: boolean;
   initialProfile?: string;
   initialUrl?: string;
 }
@@ -21,6 +22,7 @@ export function Root({
   initialConnection,
   initialChatId,
   initialModelId,
+  initialTemporary,
   initialProfile,
   initialUrl,
 }: RootProps): React.JSX.Element {
@@ -63,6 +65,7 @@ export function Root({
       connection={session.connection}
       initialChatId={initialChatId}
       initialModelId={initialModelId}
+      initialTemporary={initialTemporary}
       onSwitchAccount={(errMessage) => {
         setLoginError(errMessage ?? null);
         setSession(null);

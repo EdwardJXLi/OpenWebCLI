@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   appendUserAndAssistant,
+  applyResponseStreamEvent,
   createEditedUserBranch,
   createEmptyChat,
   createRegenerateBranch,
@@ -114,6 +115,56 @@ describe('chatTree helpers', () => {
         name: 'search_web',
         status: 'pending',
         input: '{\n  "query": "news"\n}',
+      },
+    ]);
+  });
+
+  it('applies Responses API stream events into OutputItem arrays', () => {
+    let output = applyResponseStreamEvent(undefined, {
+      type: 'response.output_item.added',
+      output_index: 0,
+      item: { id: 'rs_1', type: 'reasoning', summary: [] },
+    });
+    output = applyResponseStreamEvent(output, {
+      type: 'response.reasoning_summary_text.delta',
+      item_id: 'rs_1',
+      summary_index: 0,
+      delta: 'Thinking...',
+    });
+    output = applyResponseStreamEvent(output, {
+      type: 'response.output_item.added',
+      output_index: 1,
+      item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '' },
+    });
+    output = applyResponseStreamEvent(output, {
+      type: 'response.function_call_arguments.delta',
+      item_id: 'fc_1',
+      delta: '{"q":"owui"}',
+    });
+    output = applyResponseStreamEvent(output, {
+      type: 'response.output_item.done',
+      output_index: 1,
+      item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'lookup', status: 'completed', arguments: '{"q":"owui"}' },
+    });
+    output = applyResponseStreamEvent(output, {
+      type: 'response.output_text.delta',
+      item_id: 'msg_1',
+      delta: 'Hello ',
+    });
+    output = applyResponseStreamEvent(output, {
+      type: 'response.output_text.delta',
+      item_id: 'msg_1',
+      delta: 'world!',
+    });
+
+    const node = { content: '', output };
+    assert.equal(getMessageReasoning(node), 'Thinking...');
+    assert.equal(getMessageText(node), 'Hello world!');
+    assert.deepEqual(getMessageToolCalls(node), [
+      {
+        name: 'lookup',
+        status: 'completed',
+        input: '{\n  "q": "owui"\n}',
       },
     ]);
   });

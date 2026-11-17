@@ -160,5 +160,8 @@ describe('slash command autocomplete', () => {
 
     assert.equal(resolveSlashTabCompletion('/model arg', null), null);
     assert.equal(resolveSlashTabCompletion('plain text', null), null);
+
+    const tempMatch = resolveSlashTabCompletion('/te', null);
+    assert.equal(tempMatch?.nextValue, '/temp');
   });
 });

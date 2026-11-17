@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type {
   ChatFeatures,
   ChatParams,
@@ -290,6 +291,36 @@ export function buildCompletionParams(
     Object.entries(merged).filter(([, v]) => v !== undefined),
   ) as ChatParams;
   return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+export function isTemporaryChatAllowed(user?: SessionUser | null): boolean {
+  if (!user || user.role === 'admin') {
+    return true;
+  }
+  return user.permissions?.chat?.temporary !== false;
+}
+
+export function isTemporaryChatEnforced(user?: SessionUser | null): boolean {
+  if (!user || user.role === 'admin') {
+    return false;
+  }
+  if (user.permissions?.chat?.temporary === false) {
+    return false;
+  }
+  return Boolean(user.permissions?.chat?.temporary_enforced);
+}
+
+export function isTemporaryChatId(chatId?: string | null): boolean {
+  return Boolean(
+    chatId && (chatId.startsWith('temporary:') || chatId.startsWith('local:')),
+  );
+}
+
+export function createTemporaryChatId(sessionId: string): string {
+  if (!sessionId) {
+    throw new Error('Socket session ID is required to create a temporary chat ID.');
+  }
+  return `temporary:${sessionId}:${crypto.randomUUID()}`;
 }
 
 export function buildPromptVariables(

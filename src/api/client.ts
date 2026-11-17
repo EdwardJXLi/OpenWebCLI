@@ -1,10 +1,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { applyResponseStreamEvent } from './chatTree.js';
+import { createTemporaryChatId, isTemporaryChatId } from './modelDefaults.js';
 import { parseSseStream } from './sse.js';
 import type {
+  ChatAttachment,
   ChatCompletionRequest,
+  ChatMessageNode,
   ChatObject,
   ChatResponse,
+  ChatSource,
+  ChatStatusEvent,
   ChatTitleIdResponse,
   FileItem,
   FileProcessStatus,
@@ -12,12 +18,14 @@ import type {
   KnowledgeItem,
   MemoryItem,
   OpenWebUIModel,
+  OutputItem,
   PromptItem,
   ServerConfig,
   SessionUser,
   SigninResult,
   StreamEvent,
   TagItem,
+  TokenUsage,
   ToolItem,
   UserSettings,
 } from './types.js';
@@ -36,11 +44,27 @@ export class ApiError extends Error {
   }
 }
 
+export interface WebSocketLike {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(
+    type: 'open' | 'message' | 'close' | 'error',
+    listener: (event: { data?: unknown }) => void,
+  ): void;
+  removeEventListener?(
+    type: 'open' | 'message' | 'close' | 'error',
+    listener: (event: { data?: unknown }) => void,
+  ): void;
+}
+
+export type WebSocketConstructor = new (url: string) => WebSocketLike;
+
 export interface ClientOptions {
   url: string;
   token?: string;
   headers?: Record<string, string>;
   fetchImpl?: typeof fetch;
+  webSocketImpl?: WebSocketConstructor;
 }
 
 export class OpenWebUIClient {
@@ -48,12 +72,15 @@ export class OpenWebUIClient {
   private token?: string;
   private extraHeaders: Record<string, string>;
   private fetchImpl: typeof fetch;
+  private webSocketImpl: WebSocketConstructor;
 
   constructor(options: ClientOptions) {
     this.baseUrl = options.url.replace(/\/+$/, '');
     this.token = options.token;
     this.extraHeaders = options.headers ? { ...options.headers } : {};
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.webSocketImpl =
+      options.webSocketImpl ?? (globalThis.WebSocket as unknown as WebSocketConstructor);
   }
 
   setToken(token: string | undefined): void {
@@ -465,6 +492,652 @@ export class OpenWebUIClient {
     return { mode: 'persisted', chat: finalChat };
   }
 
+  private async runStatelessSseCompletion(
+    payload: ChatCompletionRequest,
+    onStreamEvent?: (event: StreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<{ mode: 'sse' }> {
+    const {
+      chat_id: _chatId,
+      id: _id,
+      session_id: _sessionId,
+      background_tasks: _backgroundTasks,
+      user_message: _userMessage,
+      ...ssePayload
+    } = payload;
+
+    const res = await this.fetchImpl(`${this.baseUrl}/api/chat/completions`, {
+      method: 'POST',
+      headers: this.buildHeaders({ Accept: 'text/event-stream, application/json' }),
+      body: JSON.stringify({ ...ssePayload, stream: true }),
+      signal,
+    });
+
+    if (!res.ok) {
+      const detail = await this.extractErrorDetail(res);
+      throw new ApiError(res.status, detail, res.headers);
+    }
+
+    const contentType = res.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      const json = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
+        usage?: Record<string, number>;
+      } | null;
+      const msg = json?.choices?.[0]?.message;
+      if (msg?.reasoning_content) {
+        onStreamEvent?.({ type: 'reasoning', content: msg.reasoning_content });
+      }
+      if (msg?.content) {
+        onStreamEvent?.({ type: 'delta', content: msg.content });
+      }
+      if (json?.usage) {
+        onStreamEvent?.({ type: 'usage', usage: json.usage });
+      }
+      onStreamEvent?.({ type: 'done' });
+      return { mode: 'sse' };
+    }
+
+    if (!res.body) {
+      throw new ApiError(500, 'Empty response body from completion stream');
+    }
+
+    for await (const evt of parseSseStream(res.body)) {
+      onStreamEvent?.(evt);
+    }
+    return { mode: 'sse' };
+  }
+
+  private connectSocketIo(
+    token: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<{ socket: WebSocketLike; sid: string }> {
+    if (signal?.aborted) {
+      return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    }
+    if (typeof this.webSocketImpl !== 'function') {
+      return Promise.reject(new Error('WebSocket implementation unavailable'));
+    }
+
+    const { promise, resolve, reject } = Promise.withResolvers<{
+      socket: WebSocketLike;
+      sid: string;
+    }>();
+
+    let socket: WebSocketLike;
+    try {
+      socket = new this.webSocketImpl(this.socketIoUrl());
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return promise;
+    }
+
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      socket.removeEventListener?.('message', onMessage);
+      socket.removeEventListener?.('close', onClose);
+      socket.removeEventListener?.('error', onError);
+    };
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        socket.close();
+      } catch {
+        // Ignore close errors
+      }
+      reject(err);
+    };
+    const onAbort = () => {
+      fail(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    const timer = setTimeout(() => {
+      fail(new Error('Timed out connecting to Socket.IO'));
+    }, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const onMessage = (event: { data?: unknown }) => {
+      if (settled || typeof event.data !== 'string') {
+        return;
+      }
+      const packet = event.data;
+      if (packet.startsWith('0')) {
+        socket.send(`40${JSON.stringify({ token })}`);
+      } else if (packet === '2') {
+        socket.send('3');
+      } else if (packet.startsWith('40')) {
+        const body = packet.slice(2).trim();
+        let sid = '';
+        if (body) {
+          try {
+            const parsed = JSON.parse(body) as { sid?: unknown };
+            if (typeof parsed.sid === 'string') {
+              sid = parsed.sid;
+            }
+          } catch {
+            // Invalid handshake payload
+          }
+        }
+        if (!sid) {
+          fail(new Error('Socket.IO handshake did not return a session ID'));
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve({ socket, sid });
+      } else if (packet.startsWith('44')) {
+        fail(new Error(`Socket.IO connection rejected: ${packet.slice(2)}`));
+      }
+    };
+    const onClose = () => fail(new Error('Socket.IO closed during handshake'));
+    const onError = () => fail(new Error('Socket.IO connection error'));
+
+    socket.addEventListener('message', onMessage);
+    socket.addEventListener('close', onClose);
+    socket.addEventListener('error', onError);
+
+    return promise;
+  }
+
+  async runTemporaryChatCompletion(
+    payload: ChatCompletionRequest & { id: string },
+    callbacks: {
+      chatId?: string;
+      onChatId?: (chatId: string) => void;
+      onNodeUpdate?: (node: Partial<ChatMessageNode>) => void;
+      onStreamEvent?: (event: StreamEvent) => void;
+      signal?: AbortSignal;
+      socketConnectTimeoutMs?: number;
+    } = {},
+  ): Promise<
+    | { mode: 'socket'; chatId: string; node: Partial<ChatMessageNode> }
+    | { mode: 'sse'; chatId?: string }
+  > {
+    if (callbacks.signal?.aborted) {
+      throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    }
+
+    const token = this.socketAuthToken();
+    if (!token) {
+      return this.runStatelessSseCompletion(payload, callbacks.onStreamEvent, callbacks.signal);
+    }
+
+    let connection: { socket: WebSocketLike; sid: string } | undefined;
+    try {
+      connection = await this.connectSocketIo(
+        token,
+        callbacks.socketConnectTimeoutMs ?? 4000,
+        callbacks.signal,
+      );
+    } catch (err) {
+      if ((err as Error).name === 'AbortError' || callbacks.signal?.aborted) {
+        throw err;
+      }
+      return this.runStatelessSseCompletion(payload, callbacks.onStreamEvent, callbacks.signal);
+    }
+
+    const { socket, sid } = connection;
+    const reusedExistingTempId = Boolean(callbacks.chatId && isTemporaryChatId(callbacks.chatId));
+    let activeTempChatId =
+      reusedExistingTempId && callbacks.chatId
+        ? callbacks.chatId
+        : createTemporaryChatId(sid);
+    if (!reusedExistingTempId || activeTempChatId !== callbacks.chatId) {
+      callbacks.onChatId?.(activeTempChatId);
+    }
+
+    const nodeState: {
+      content: string;
+      output?: OutputItem[];
+      reasoning_content?: string;
+      sources?: ChatSource[];
+      statusHistory?: ChatStatusEvent[];
+      files?: ChatAttachment[];
+      usage?: TokenUsage;
+      error?: { content: string };
+      done: boolean;
+    } = {
+      content: '',
+      done: false,
+    };
+
+    const snapshotNode = (): Partial<ChatMessageNode> => ({
+      content: nodeState.content,
+      ...(nodeState.output !== undefined ? { output: nodeState.output } : {}),
+      ...(nodeState.reasoning_content !== undefined
+        ? { reasoning_content: nodeState.reasoning_content }
+        : {}),
+      ...(nodeState.sources !== undefined ? { sources: nodeState.sources } : {}),
+      ...(nodeState.statusHistory !== undefined
+        ? { statusHistory: nodeState.statusHistory }
+        : {}),
+      ...(nodeState.files !== undefined ? { files: nodeState.files } : {}),
+      ...(nodeState.usage !== undefined ? { usage: nodeState.usage } : {}),
+      ...(nodeState.error !== undefined ? { error: nodeState.error } : {}),
+      done: nodeState.done,
+    });
+
+    const { promise: completionPromise, resolve, reject } = Promise.withResolvers<void>();
+    let settled = false;
+
+    const cleanupSocket = () => {
+      callbacks.signal?.removeEventListener('abort', onAbort);
+      socket.removeEventListener?.('message', onMessage);
+      socket.removeEventListener?.('close', onClose);
+      socket.removeEventListener?.('error', onError);
+      try {
+        socket.close();
+      } catch {
+        // Ignore close errors
+      }
+    };
+
+    const finishSuccess = () => {
+      if (settled) return;
+      settled = true;
+      cleanupSocket();
+      resolve();
+    };
+
+    const finishError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanupSocket();
+      reject(err);
+    };
+
+    const onAbort = () => {
+      void this.stopChatTasks(activeTempChatId).catch(() => {});
+      finishError(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    callbacks.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const onClose = () => {
+      if (!settled) {
+        finishError(new Error('Temporary chat socket closed before completion'));
+      }
+    };
+
+    const onError = () => {
+      if (!settled) {
+        finishError(new Error('Temporary chat socket error'));
+      }
+    };
+
+    const onMessage = (event: { data?: unknown }) => {
+      if (settled || typeof event.data !== 'string') {
+        return;
+      }
+      const packet = event.data;
+      if (packet === '2') {
+        socket.send('3');
+        return;
+      }
+      if (packet.startsWith('41') || packet.startsWith('44')) {
+        finishError(new Error('Temporary chat socket disconnected'));
+        return;
+      }
+      if (!packet.startsWith('42')) {
+        return;
+      }
+
+      const match = /^42(\d+)?(\[[\s\S]*\])$/.exec(packet);
+      if (!match) {
+        return;
+      }
+      const ackId = match[1];
+      let args: unknown;
+      try {
+        args = JSON.parse(match[2]!);
+      } catch {
+        return;
+      }
+      if (!Array.isArray(args) || args.length < 2) {
+        return;
+      }
+      const [eventName, eventPayload] = args as [
+        unknown,
+        {
+          chat_id?: string;
+          message_id?: string;
+          data?: { type?: string; data?: unknown; [key: string]: unknown };
+        } | null,
+      ];
+      if (eventName !== 'events' || !eventPayload || typeof eventPayload !== 'object') {
+        return;
+      }
+      if (eventPayload.chat_id && eventPayload.chat_id !== activeTempChatId) {
+        return;
+      }
+      if (eventPayload.message_id && eventPayload.message_id !== payload.id) {
+        return;
+      }
+
+      const evt = eventPayload.data;
+      if (!evt || typeof evt !== 'object') {
+        return;
+      }
+      const evtType = typeof evt.type === 'string' ? evt.type : '';
+
+      if (ackId !== undefined) {
+        let ackValue: unknown = null;
+        if (evtType === 'confirmation') {
+          ackValue = payload.params?.tool_approval_mode === 'full';
+        }
+        socket.send(`43${ackId}${JSON.stringify([ackValue])}`);
+        return;
+      }
+
+      const inner =
+        evt.data && typeof evt.data === 'object'
+          ? (evt.data as Record<string, unknown>)
+          : undefined;
+
+      switch (evtType) {
+        case 'chat:completion': {
+          if (!inner) break;
+          if (inner.error) {
+            const errObj = inner.error;
+            const message =
+              typeof errObj === 'string'
+                ? errObj
+                : typeof errObj === 'object' && errObj !== null
+                  ? String(
+                      (errObj as Record<string, unknown>).message ??
+                        (errObj as Record<string, unknown>).detail ??
+                        'Completion error',
+                    )
+                  : 'Completion error';
+            nodeState.error = { content: message };
+            nodeState.done = true;
+            callbacks.onNodeUpdate?.(snapshotNode());
+            finishSuccess();
+            return;
+          }
+          const sources = (inner.sources ?? inner.citations) as ChatSource[] | undefined;
+          if (Array.isArray(sources) && sources.length > 0) {
+            nodeState.sources = sources;
+          }
+          if (inner.usage && typeof inner.usage === 'object') {
+            nodeState.usage = inner.usage as TokenUsage;
+          }
+          if (Array.isArray(inner.output)) {
+            nodeState.output = inner.output as OutputItem[];
+          }
+          const choices = Array.isArray(inner.choices)
+            ? (inner.choices as Array<{
+                delta?: {
+                  content?: string | null;
+                  reasoning_content?: string | null;
+                  reasoning?: string | null;
+                };
+                message?: {
+                  content?: string | null;
+                  reasoning_content?: string | null;
+                };
+              }>)
+            : undefined;
+          const choice = choices?.[0];
+          if (choice) {
+            const reasoningDelta =
+              choice.delta?.reasoning_content ?? choice.delta?.reasoning ?? undefined;
+            if (typeof reasoningDelta === 'string' && reasoningDelta.length > 0) {
+              nodeState.reasoning_content =
+                (nodeState.reasoning_content ?? '') + reasoningDelta;
+            } else if (
+              typeof choice.message?.reasoning_content === 'string' &&
+              choice.message.reasoning_content.length > 0
+            ) {
+              nodeState.reasoning_content = choice.message.reasoning_content;
+            }
+
+            if (typeof choice.delta?.content === 'string' && choice.delta.content.length > 0) {
+              nodeState.content += choice.delta.content;
+            } else if (typeof choice.message?.content === 'string') {
+              nodeState.content = choice.message.content;
+            }
+          } else if (typeof inner.content === 'string') {
+            nodeState.content = inner.content;
+          }
+
+          if (inner.done === true) {
+            nodeState.done = true;
+          }
+          callbacks.onNodeUpdate?.(snapshotNode());
+          if (inner.done === true) {
+            finishSuccess();
+          }
+          break;
+        }
+        case 'response:completion': {
+          if (!inner) break;
+          nodeState.output = applyResponseStreamEvent(nodeState.output, inner);
+          const innerType = typeof inner.type === 'string' ? inner.type : '';
+          if (
+            innerType === 'response.completed' ||
+            innerType === 'response.done' ||
+            innerType === 'response.incomplete'
+          ) {
+            const response =
+              inner.response && typeof inner.response === 'object'
+                ? (inner.response as Record<string, unknown>)
+                : undefined;
+            if (response?.usage && typeof response.usage === 'object') {
+              nodeState.usage = response.usage as TokenUsage;
+            }
+            nodeState.done = true;
+            callbacks.onNodeUpdate?.(snapshotNode());
+            finishSuccess();
+            return;
+          }
+          if (innerType === 'response.failed' || innerType === 'error') {
+            const response =
+              inner.response && typeof inner.response === 'object'
+                ? (inner.response as Record<string, unknown>)
+                : undefined;
+            const errObj = (response?.error ?? inner.error) as
+              | Record<string, unknown>
+              | string
+              | undefined;
+            const message =
+              typeof errObj === 'string'
+                ? errObj
+                : typeof errObj === 'object' && errObj !== null
+                  ? String(errObj.message ?? errObj.detail ?? 'Response failed')
+                  : String(inner.message ?? 'Response failed');
+            nodeState.error = { content: message };
+            nodeState.done = true;
+            callbacks.onNodeUpdate?.(snapshotNode());
+            finishSuccess();
+            return;
+          }
+          callbacks.onNodeUpdate?.(snapshotNode());
+          break;
+        }
+        case 'chat:message:delta':
+        case 'message': {
+          const delta =
+            typeof inner?.content === 'string'
+              ? inner.content
+              : typeof evt.content === 'string'
+                ? evt.content
+                : '';
+          if (delta) {
+            nodeState.content += delta;
+            callbacks.onNodeUpdate?.(snapshotNode());
+          }
+          break;
+        }
+        case 'chat:message':
+        case 'replace': {
+          const full =
+            typeof inner?.content === 'string'
+              ? inner.content
+              : typeof evt.content === 'string'
+                ? evt.content
+                : undefined;
+          if (full !== undefined) {
+            nodeState.content = full;
+            callbacks.onNodeUpdate?.(snapshotNode());
+          }
+          break;
+        }
+        case 'status': {
+          const status = (inner ?? evt) as ChatStatusEvent;
+          nodeState.statusHistory = [...(nodeState.statusHistory ?? []), status];
+          callbacks.onNodeUpdate?.(snapshotNode());
+          break;
+        }
+        case 'source':
+        case 'citation': {
+          const rawSources = evt.data;
+          if (Array.isArray(rawSources)) {
+            nodeState.sources = [...(nodeState.sources ?? []), ...(rawSources as ChatSource[])];
+          } else if (inner) {
+            nodeState.sources = [...(nodeState.sources ?? []), inner as unknown as ChatSource];
+          }
+          callbacks.onNodeUpdate?.(snapshotNode());
+          break;
+        }
+        case 'chat:message:files':
+        case 'files': {
+          const rawFiles = Array.isArray(evt.data)
+            ? evt.data
+            : Array.isArray(inner?.files)
+              ? inner.files
+              : undefined;
+          if (rawFiles) {
+            nodeState.files = rawFiles as ChatAttachment[];
+            callbacks.onNodeUpdate?.(snapshotNode());
+          }
+          break;
+        }
+        case 'chat:message:error': {
+          const errVal = inner?.error ?? evt.error;
+          const message =
+            typeof errVal === 'string'
+              ? errVal
+              : typeof errVal === 'object' && errVal !== null
+                ? String(
+                    (errVal as Record<string, unknown>).content ??
+                      (errVal as Record<string, unknown>).message ??
+                      'Chat error',
+                  )
+                : String(inner?.content ?? 'Chat error');
+          nodeState.error = { content: message };
+          nodeState.done = true;
+          callbacks.onNodeUpdate?.(snapshotNode());
+          finishSuccess();
+          break;
+        }
+        case 'chat:tasks:cancel': {
+          nodeState.done = true;
+          callbacks.onNodeUpdate?.(snapshotNode());
+          finishSuccess();
+          break;
+        }
+        case 'chat:active': {
+          if (inner?.active === false) {
+            nodeState.done = true;
+            callbacks.onNodeUpdate?.(snapshotNode());
+            finishSuccess();
+          }
+          break;
+        }
+      }
+    };
+
+    socket.addEventListener('message', onMessage);
+    socket.addEventListener('close', onClose);
+    socket.addEventListener('error', onError);
+
+    const { background_tasks: _backgroundTasks, ...basePayload } = payload;
+
+    const sendCompletionPost = async (chatId: string) =>
+      this.fetchImpl(`${this.baseUrl}/api/chat/completions`, {
+        method: 'POST',
+        headers: this.buildHeaders({ Accept: 'application/json, text/event-stream' }),
+        body: JSON.stringify({
+          ...basePayload,
+          chat_id: chatId,
+          session_id: sid,
+          stream: true,
+        }),
+        signal: callbacks.signal,
+      });
+
+    try {
+      let res = await sendCompletionPost(activeTempChatId);
+      if (res.status === 404 && reusedExistingTempId) {
+        activeTempChatId = createTemporaryChatId(sid);
+        callbacks.onChatId?.(activeTempChatId);
+        res = await sendCompletionPost(activeTempChatId);
+      }
+
+      if (!res.ok) {
+        const detail = await this.extractErrorDetail(res);
+        throw new ApiError(res.status, detail, res.headers);
+      }
+
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        settled = true;
+        cleanupSocket();
+        if (!res.body) {
+          throw new ApiError(500, 'Empty response body from completion stream');
+        }
+        for await (const evt of parseSseStream(res.body)) {
+          callbacks.onStreamEvent?.(evt);
+        }
+        return { mode: 'sse', chatId: activeTempChatId };
+      }
+
+      const rawText = await res.text();
+      const json = rawText ? (JSON.parse(rawText) as Record<string, unknown> | null) : null;
+
+      if (json && Array.isArray(json.choices)) {
+        settled = true;
+        cleanupSocket();
+        const choices = json.choices as Array<{
+          message?: { content?: string; reasoning_content?: string };
+        }>;
+        const msg = choices[0]?.message;
+        if (msg?.reasoning_content) {
+          callbacks.onStreamEvent?.({ type: 'reasoning', content: msg.reasoning_content });
+        }
+        if (msg?.content) {
+          callbacks.onStreamEvent?.({ type: 'delta', content: msg.content });
+        }
+        if (json.usage && typeof json.usage === 'object') {
+          callbacks.onStreamEvent?.({
+            type: 'usage',
+            usage: json.usage as Record<string, number>,
+          });
+        }
+        callbacks.onStreamEvent?.({ type: 'done' });
+        return { mode: 'sse', chatId: activeTempChatId };
+      }
+
+      if (json && json.status === true) {
+        await completionPromise;
+        return { mode: 'socket', chatId: activeTempChatId, node: snapshotNode() };
+      }
+
+      nodeState.done = true;
+      settled = true;
+      cleanupSocket();
+      return { mode: 'socket', chatId: activeTempChatId, node: snapshotNode() };
+    } catch (err) {
+      settled = true;
+      cleanupSocket();
+      throw err;
+    }
+  }
+
   async chatCompletion(
     payload: ChatCompletionRequest,
     signal?: AbortSignal,
@@ -620,7 +1293,7 @@ export class OpenWebUIClient {
     }
 
     const { promise, resolve } = Promise.withResolvers<void>();
-    let socket: WebSocket | undefined;
+    let socket: WebSocketLike | undefined;
     let settled = false;
     const finish = () => {
       if (settled) {
@@ -633,29 +1306,31 @@ export class OpenWebUIClient {
     };
     const timer = setTimeout(finish, timeoutMs);
 
+    let ws: WebSocketLike;
     try {
-      socket = new WebSocket(this.socketIoUrl());
+      ws = new this.webSocketImpl(this.socketIoUrl());
+      socket = ws;
     } catch {
       finish();
       return promise;
     }
 
-    socket.addEventListener('message', (event) => {
+    ws.addEventListener('message', (event) => {
       if (typeof event.data !== 'string') {
         return;
       }
       const packet = event.data;
       if (packet.startsWith('0')) {
-        socket?.send(`40${JSON.stringify({ token })}`);
+        ws.send(`40${JSON.stringify({ token })}`);
       } else if (packet.startsWith('40')) {
-        socket?.send(
+        ws.send(
           `42${JSON.stringify([
             'events:chat',
             { chat_id: chatId, data: { type: 'last_read_at' } },
           ])}`,
         );
       } else if (packet === '2') {
-        socket?.send('3');
+        ws.send('3');
       } else if (packet.startsWith('42')) {
         if (packet.includes(chatId)) {
           finish();
@@ -664,8 +1339,8 @@ export class OpenWebUIClient {
         finish();
       }
     });
-    socket.addEventListener('close', finish);
-    socket.addEventListener('error', finish);
+    ws.addEventListener('close', finish);
+    ws.addEventListener('error', finish);
 
     return promise;
   }

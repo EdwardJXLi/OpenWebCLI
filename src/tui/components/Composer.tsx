@@ -8,6 +8,7 @@ import {
   resolveSlashTabCompletion,
   type SlashCompletionState,
 } from '../utils/keyboard.js';
+import { getPanelBorderProps } from '../utils/panelTheme.js';
 import { TextInput } from './TextInput.js';
 
 export {
@@ -30,6 +31,7 @@ export interface ComposerProps {
   onSubmit: (value: string) => void;
   focused: boolean;
   isStreaming: boolean;
+  isTemporary?: boolean;
   attachments: ChatAttachment[];
   queuedMessages?: QueuedMessage[];
   slashCompletion?: SlashCompletionState | null;
@@ -67,6 +69,7 @@ export function Composer({
   onSubmit,
   focused,
   isStreaming,
+  isTemporary = false,
   attachments,
   queuedMessages = [],
   slashCompletion,
@@ -100,11 +103,12 @@ export function Composer({
       ? queuedMessages.slice(0, MAX_VISIBLE_QUEUE_ROWS - 1)
       : queuedMessages;
 
+  const borderProps = getPanelBorderProps(focused, isTemporary);
+
   return (
     <Box
       flexDirection="column"
-      borderStyle="single"
-      borderColor={focused ? 'cyan' : 'gray'}
+      {...borderProps}
       paddingX={1}
       width={width}
       height={height}
@@ -159,7 +163,7 @@ export function Composer({
       )}
 
       <Box width={innerWidth} height={1}>
-        <Text bold color={focused ? 'cyan' : 'gray'}>
+        <Text bold color={focused ? (isTemporary ? 'yellow' : 'cyan') : 'gray'}>
           {'❯ '}
         </Text>
         <Box width={Math.max(8, innerWidth - 2)} height={1}>
@@ -170,7 +174,9 @@ export function Composer({
             placeholder={
               isStreaming
                 ? 'Queue next message... (Ctrl+C or Esc to cancel)'
-                : 'Message or /help for shortcuts'
+                : isTemporary
+                  ? 'Temporary message... or /help'
+                  : 'Message or /help for shortcuts'
             }
             focus={focused}
             maxWidth={Math.max(8, innerWidth - 2)}

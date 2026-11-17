@@ -21,6 +21,8 @@ import {
   buildCompletionParams,
   buildPromptVariables,
   filterToolIds,
+  isTemporaryChatAllowed,
+  isTemporaryChatEnforced,
   resolveDefaultModelId,
   resolveModelDefaults,
 } from '../api/modelDefaults.js';
@@ -89,17 +91,23 @@ export interface AppProps {
   connection: ResolvedConnection;
   initialChatId?: string;
   initialModelId?: string;
+  initialTemporary?: boolean;
   onSwitchAccount?: (errorMessage?: string) => void;
 }
 
 const DEFAULT_TOOLTIP =
-  'Ctrl+K: commands  Ctrl+M: models  Ctrl+B: sidebar  Ctrl+N: new chat';
+  'Ctrl+K: commands  Ctrl+M: models  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
+const TEMP_TOOLTIP =
+  'Ctrl+T / /temp: exit temp  Ctrl+K: commands  Ctrl+M: models  Ctrl+B: sidebar';
+const TEMP_ENFORCED_TOOLTIP =
+  'Temporary chat enforced  Ctrl+K: commands  Ctrl+M: models  Ctrl+B: sidebar';
 const STREAMING_TOOLTIP =
   'Ctrl+C / Esc: cancel generation  Enter: queue message';
 const NOTICE_TIMEOUT_MS = 4000;
 
 const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'new_chat', label: 'New Chat', shortcut: 'Ctrl+N' },
+  { id: 'toggle_temp', label: 'Toggle Temporary Chat', shortcut: 'Ctrl+T' },
   { id: 'models', label: 'Select Model', shortcut: 'Ctrl+M' },
   { id: 'system', label: 'Edit System Prompt', shortcut: '/system' },
   { id: 'params', label: 'Edit Model Parameters', shortcut: '/params' },
@@ -120,6 +128,7 @@ export function App({
   connection,
   initialChatId,
   initialModelId,
+  initialTemporary,
   onSwitchAccount,
 }: AppProps): React.JSX.Element {
   const { exit } = useApp();
@@ -157,6 +166,9 @@ export function App({
 
   const [activeChatId, setActiveChatId] = useState<string | undefined>(initialChatId);
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [isTemporary, setIsTemporary] = useState<boolean>(
+    Boolean(initialTemporary && !initialChatId),
+  );
   const [chatObj, setChatObj] = useState<ChatObject>(() =>
     createEmptyChat({ model: initialModelId ?? connection.defaultModel }),
   );
@@ -187,6 +199,11 @@ export function App({
   const queuedMessagesRef = useRef<QueuedMessage[]>([]);
   const activeChatIdRef = useRef(activeChatId);
   activeChatIdRef.current = activeChatId;
+  const temporaryChatIdRef = useRef<string | undefined>(undefined);
+  const isTemporaryRef = useRef(isTemporary);
+  isTemporaryRef.current = isTemporary;
+  const chatObjRef = useRef(chatObj);
+  chatObjRef.current = chatObj;
   const composerValueRef = useRef(composerValue);
   composerValueRef.current = composerValue;
 
@@ -432,6 +449,8 @@ export function App({
         }
 
         if (initialChatId) {
+          setIsTemporary(false);
+          temporaryChatIdRef.current = undefined;
           const loaded = await client.getChat(initialChatId);
           void client.markChatRead(loaded.id);
           const normalized = normalizeChatObject(loaded.chat);
@@ -463,16 +482,28 @@ export function App({
           if (normalized.params) {
             setChatParams(normalized.params);
           }
-        } else if (draftSeqRef.current === mountSeq && effectiveModelId) {
-          const resolvedModelId = effectiveModelId;
-          setSelectedModelId(resolvedModelId);
-          setChatObj((prev) =>
-            getActiveBranch(prev).length === 0
-              ? { ...prev, models: [resolvedModelId] }
-              : prev,
-          );
+        } else {
+          const tempAllowed = isTemporaryChatAllowed(sessionUser);
+          const tempEnforced = isTemporaryChatEnforced(sessionUser);
+          const tempByDefault = Boolean(settings?.ui?.temporaryChatByDefault);
+          if (!tempAllowed) {
+            setIsTemporary(false);
+            if (initialTemporary) {
+              flashNotice('Temporary chats are disabled by server permissions.');
+            }
+          } else if (tempEnforced || initialTemporary || tempByDefault) {
+            setIsTemporary(true);
+          }
+          if (draftSeqRef.current === mountSeq && effectiveModelId) {
+            const resolvedModelId = effectiveModelId;
+            setSelectedModelId(resolvedModelId);
+            setChatObj((prev) =>
+              getActiveBranch(prev).length === 0
+                ? { ...prev, models: [resolvedModelId] }
+                : prev,
+            );
+          }
         }
-
         applyDefaultsForModel(
           effectiveModelId,
           modelList,
@@ -502,8 +533,9 @@ export function App({
     streamingRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
-    if (wasActive && activeChatIdRef.current) {
-      void client.stopChatTasks(activeChatIdRef.current).catch(() => {});
+    const stopTargetId = activeChatIdRef.current ?? temporaryChatIdRef.current;
+    if (wasActive && stopTargetId) {
+      void client.stopChatTasks(stopTargetId).catch(() => {});
     }
     setIsStreaming(false);
     clearQueue();
@@ -531,6 +563,8 @@ export function App({
         }
         setActiveChatId(res.id);
         setActiveFolderId(resolvedFolderId);
+        setIsTemporary(false);
+        temporaryChatIdRef.current = undefined;
         setChatObj(normalized);
         const loadedModelId =
           normalized.models?.[0] ??
@@ -579,14 +613,27 @@ export function App({
   );
 
   const startNewChat = useCallback(
-    (folderId?: string) => {
+    (folderId?: string, explicitTemporary?: boolean) => {
       abortActiveGeneration();
       const reqSeq = ++draftSeqRef.current;
-      const targetFolder = folderId
-        ? folders.find((folder) => folder.id === folderId)
+      const tempAllowed = isTemporaryChatAllowed(user);
+      const tempEnforced = isTemporaryChatEnforced(user);
+      const nextTemporary = !tempAllowed
+        ? false
+        : tempEnforced
+          ? true
+          : explicitTemporary !== undefined
+            ? explicitTemporary
+            : folderId
+              ? false
+              : Boolean(initialTemporary || userSettings?.ui?.temporaryChatByDefault);
+
+      const effectiveFolderId = nextTemporary ? undefined : folderId;
+      const targetFolder = effectiveFolderId
+        ? folders.find((folder) => folder.id === effectiveFolderId)
         : undefined;
       const nextModelId = resolveDefaultModelId({
-        explicitModelId: folderId ? undefined : initialModelId,
+        explicitModelId: effectiveFolderId ? undefined : initialModelId,
         folder: targetFolder,
         userSettings,
         serverConfig,
@@ -595,7 +642,9 @@ export function App({
       });
 
       setActiveChatId(undefined);
-      setActiveFolderId(folderId ?? null);
+      setActiveFolderId(effectiveFolderId ?? null);
+      setIsTemporary(nextTemporary);
+      temporaryChatIdRef.current = undefined;
       if (nextModelId) {
         setSelectedModelId(nextModelId);
       }
@@ -617,14 +666,20 @@ export function App({
       );
       setFocus('composer');
       const folderName = targetFolder?.name;
-      flashNotice(folderName ? `Started new chat in ${folderName}` : 'Started new chat');
+      flashNotice(
+        nextTemporary
+          ? 'Started temporary chat (not saved to server)'
+          : folderName
+            ? `Started new chat in ${folderName}`
+            : 'Started new chat',
+      );
 
-      if (folderId) {
+      if (effectiveFolderId) {
         void client
-          .getFolder(folderId)
+          .getFolder(effectiveFolderId)
           .then((freshFolder) => {
             setFolders((prev) =>
-              prev.map((f) => (f.id === folderId ? { ...f, ...freshFolder } : f)),
+              prev.map((f) => (f.id === effectiveFolderId ? { ...f, ...freshFolder } : f)),
             );
             if (draftSeqRef.current !== reqSeq) {
               return;
@@ -659,6 +714,7 @@ export function App({
     [
       client,
       initialModelId,
+      initialTemporary,
       connection.defaultModel,
       systemPrompt,
       chatParams,
@@ -674,14 +730,46 @@ export function App({
     ],
   );
 
+  const toggleTemporaryChat = useCallback(() => {
+    if (!isTemporaryChatAllowed(user)) {
+      flashNotice('Temporary chats are disabled by server permissions.');
+      return;
+    }
+    if (isTemporaryChatEnforced(user)) {
+      setIsTemporary(true);
+      flashNotice('Temporary chat is enforced by server policy.');
+      return;
+    }
+    if (streamingRef.current) {
+      flashNotice('Cancel or wait for the current response before switching temporary mode.');
+      return;
+    }
+    const nextTemporary = !isTemporaryRef.current;
+    if (!activeChatIdRef.current && getActiveBranch(chatObjRef.current).length === 0) {
+      setIsTemporary(nextTemporary);
+      if (nextTemporary) {
+        setActiveFolderId(null);
+      }
+      temporaryChatIdRef.current = undefined;
+      flashNotice(
+        nextTemporary
+          ? 'Temporary chat enabled (not saved to server)'
+          : 'Temporary chat disabled',
+      );
+      return;
+    }
+    startNewChat(undefined, nextTemporary);
+  }, [user, flashNotice, startNewChat]);
+
   const stopGeneration = useCallback(() => {
     generationRunIdRef.current += 1;
     shouldDrainQueueRef.current = false;
     streamingRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
-    if (activeChatIdRef.current) {
-      void client.stopChatTasks(activeChatIdRef.current).catch(() => {});
+    const stopTargetId = activeChatIdRef.current ?? temporaryChatIdRef.current;
+    if (stopTargetId) {
+      void client.stopChatTasks(stopTargetId).catch(() => {});
     }
     setIsStreaming(false);
     setChatObj((prev) => {
@@ -750,11 +838,12 @@ export function App({
 
       let workingChat = nextChat;
       let persistedChatId = existingChatId;
+      const runTemporary = !persistedChatId && isTemporaryRef.current;
       let hadStreamError = false;
       const effectiveAttachments = msgAttachments ?? attachments;
 
       try {
-        if (!persistedChatId) {
+        if (!persistedChatId && !runTemporary) {
           const created = await client.createChat(workingChat, {
             folder_id: activeFolderId,
           });
@@ -802,98 +891,169 @@ export function App({
         let usage: Record<string, number> | undefined;
         let sources: unknown[] | undefined;
 
-        const result = await client.runPersistedChatCompletion(
-          {
-            model: modelId,
-            messages: completionMessages,
-            chat_id: persistedChatId,
-            id: assistantMessageId,
-            user_message: userNode,
-            model_item: modelMeta,
-            session_id: `owcli-${crypto.randomUUID()}`,
-            params: effectiveParams,
-            features: effectiveFeatures,
-            files: effectiveAttachments.length > 0 ? effectiveAttachments : undefined,
-            tool_ids: effectiveToolIds.length > 0 ? effectiveToolIds : undefined,
-            filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
-            skill_ids: selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
-            terminal_id: terminalId,
-            variables: buildPromptVariables(user),
-            background_tasks: !existingChatId ? { title_generation: true } : undefined,
-          },
-          {
-            signal: controller.signal,
-            onChatUpdate: (updated) => {
-              if (generationRunIdRef.current !== runId) {
-                return;
-              }
-              setChatObj(normalizeChatObject(updated.chat));
-            },
-            onStreamEvent: (evt) => {
-              if (generationRunIdRef.current !== runId) {
-                return;
-              }
-              if (evt.type === 'delta') {
-                content += evt.content;
-                workingChat = updateMessageNode(workingChat, assistantMessageId, { content });
-                setChatObj(workingChat);
-              } else if (evt.type === 'reasoning') {
-                reasoning += evt.content;
-                workingChat = updateMessageNode(workingChat, assistantMessageId, {
-                  reasoning_content: reasoning,
-                });
-                setChatObj(workingChat);
-              } else if (evt.type === 'sources') {
-                sources = evt.sources;
-                workingChat = updateMessageNode(workingChat, assistantMessageId, {
-                  sources: evt.sources,
-                });
-                setChatObj(workingChat);
-              } else if (evt.type === 'status') {
-                const existingNode = workingChat.history.messages[assistantMessageId];
-                const history = [...(existingNode?.statusHistory ?? []), evt.status];
-                workingChat = updateMessageNode(workingChat, assistantMessageId, {
-                  statusHistory: history,
-                });
-                setChatObj(workingChat);
-              } else if (evt.type === 'usage') {
-                usage = evt.usage as Record<string, number>;
-              } else if (evt.type === 'error') {
-                hadStreamError = true;
-                workingChat = updateMessageNode(workingChat, assistantMessageId, {
-                  error: { content: evt.message },
-                  done: true,
-                });
-                setChatObj(workingChat);
-                flashNotice(evt.message);
-              }
-            },
-          },
-        );
-
-        if (generationRunIdRef.current !== runId) {
-          return;
-        }
-
-        if (result.mode === 'persisted') {
-          const normalized = normalizeChatObject(result.chat.chat);
-          if (normalized.history.messages[assistantMessageId]?.error) {
-            hadStreamError = true;
+        const handleSseEvent = (evt: import('../api/types.js').StreamEvent) => {
+          if (generationRunIdRef.current !== runId) {
+            return;
           }
-          setChatObj(normalized);
-          void refreshSidebar();
+          if (evt.type === 'delta') {
+            content += evt.content;
+            workingChat = updateMessageNode(workingChat, assistantMessageId, { content });
+            setChatObj(workingChat);
+          } else if (evt.type === 'reasoning') {
+            reasoning += evt.content;
+            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+              reasoning_content: reasoning,
+            });
+            setChatObj(workingChat);
+          } else if (evt.type === 'sources') {
+            sources = evt.sources;
+            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+              sources: evt.sources,
+            });
+            setChatObj(workingChat);
+          } else if (evt.type === 'status') {
+            const existingNode = workingChat.history.messages[assistantMessageId];
+            const history = [...(existingNode?.statusHistory ?? []), evt.status];
+            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+              statusHistory: history,
+            });
+            setChatObj(workingChat);
+          } else if (evt.type === 'usage') {
+            usage = evt.usage as Record<string, number>;
+          } else if (evt.type === 'error') {
+            hadStreamError = true;
+            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+              error: { content: evt.message },
+              done: true,
+            });
+            setChatObj(workingChat);
+            flashNotice(evt.message);
+          }
+        };
+
+        if (runTemporary) {
+          const result = await client.runTemporaryChatCompletion(
+            {
+              model: modelId,
+              messages: completionMessages,
+              id: assistantMessageId,
+              user_message: userNode,
+              model_item: modelMeta,
+              params: effectiveParams,
+              features: effectiveFeatures,
+              files: effectiveAttachments.length > 0 ? effectiveAttachments : undefined,
+              tool_ids: effectiveToolIds.length > 0 ? effectiveToolIds : undefined,
+              filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
+              skill_ids: selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
+              terminal_id: terminalId,
+              variables: buildPromptVariables(user),
+            },
+            {
+              chatId: temporaryChatIdRef.current,
+              onChatId: (tempId) => {
+                if (generationRunIdRef.current === runId) {
+                  temporaryChatIdRef.current = tempId;
+                }
+              },
+              signal: controller.signal,
+              onNodeUpdate: (nodePatch) => {
+                if (generationRunIdRef.current !== runId) {
+                  return;
+                }
+                workingChat = updateMessageNode(workingChat, assistantMessageId, nodePatch);
+                setChatObj(workingChat);
+                if (nodePatch.error && typeof nodePatch.error === 'object') {
+                  hadStreamError = true;
+                  flashNotice(nodePatch.error.content);
+                }
+              },
+              onStreamEvent: handleSseEvent,
+            },
+          );
+
+          if (generationRunIdRef.current !== runId) {
+            return;
+          }
+
+          if (result.chatId) {
+            temporaryChatIdRef.current = result.chatId;
+          }
+
+          if (result.mode === 'socket') {
+            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+              ...result.node,
+              done: true,
+            });
+            if (result.node.error) {
+              hadStreamError = true;
+            }
+            setChatObj(workingChat);
+          } else {
+            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+              content,
+              reasoning_content: reasoning || undefined,
+              sources: sources as never,
+              usage,
+              done: true,
+            });
+            setChatObj(workingChat);
+          }
         } else {
-          workingChat = updateMessageNode(workingChat, assistantMessageId, {
-            content,
-            reasoning_content: reasoning || undefined,
-            sources: sources as never,
-            usage,
-            done: true,
-          });
-          setChatObj(workingChat);
-          if (persistedChatId) {
-            await client.updateChat(persistedChatId, workingChat);
+          const result = await client.runPersistedChatCompletion(
+            {
+              model: modelId,
+              messages: completionMessages,
+              chat_id: persistedChatId!,
+              id: assistantMessageId,
+              user_message: userNode,
+              model_item: modelMeta,
+              session_id: `owcli-${crypto.randomUUID()}`,
+              params: effectiveParams,
+              features: effectiveFeatures,
+              files: effectiveAttachments.length > 0 ? effectiveAttachments : undefined,
+              tool_ids: effectiveToolIds.length > 0 ? effectiveToolIds : undefined,
+              filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
+              skill_ids: selectedSkillIds.length > 0 ? selectedSkillIds : undefined,
+              terminal_id: terminalId,
+              variables: buildPromptVariables(user),
+              background_tasks: !existingChatId ? { title_generation: true } : undefined,
+            },
+            {
+              signal: controller.signal,
+              onChatUpdate: (updated) => {
+                if (generationRunIdRef.current !== runId) {
+                  return;
+                }
+                setChatObj(normalizeChatObject(updated.chat));
+              },
+              onStreamEvent: handleSseEvent,
+            },
+          );
+
+          if (generationRunIdRef.current !== runId) {
+            return;
+          }
+
+          if (result.mode === 'persisted') {
+            const normalized = normalizeChatObject(result.chat.chat);
+            if (normalized.history.messages[assistantMessageId]?.error) {
+              hadStreamError = true;
+            }
+            setChatObj(normalized);
             void refreshSidebar();
+          } else {
+            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+              content,
+              reasoning_content: reasoning || undefined,
+              sources: sources as never,
+              usage,
+              done: true,
+            });
+            setChatObj(workingChat);
+            if (persistedChatId) {
+              await client.updateChat(persistedChatId, workingChat);
+              void refreshSidebar();
+            }
           }
         }
 
@@ -936,7 +1096,7 @@ export function App({
           flashNotice(message);
         }
       } finally {
-        if (persistedChatId && activeChatIdRef.current === persistedChatId) {
+        if (!runTemporary && persistedChatId && activeChatIdRef.current === persistedChatId) {
           void client.markChatRead(persistedChatId);
         }
         if (generationRunIdRef.current === runId) {
@@ -973,6 +1133,9 @@ export function App({
       switch (actionId) {
         case 'new_chat':
           startNewChat();
+          break;
+        case 'toggle_temp':
+          toggleTemporaryChat();
           break;
         case 'models':
           setModal({ kind: 'model', tab: 'models' });
@@ -1016,7 +1179,7 @@ export function App({
           break;
       }
     },
-    [startNewChat, exportActiveChat, exit, abortActiveGeneration, handleLogout],
+    [startNewChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout],
   );
 
   const resolveActiveModelId = useCallback((): string | undefined => {
@@ -1119,9 +1282,13 @@ export function App({
           case '/new':
             startNewChat();
             return;
+          case '/temp':
+          case '/temporary':
+            toggleTemporaryChat();
+            return;
           case '/help':
             flashNotice(
-              'Shortcuts: Ctrl+K palette | Ctrl+M models | Ctrl+B sidebar | Ctrl+N new | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
+              'Shortcuts: Ctrl+K palette | Ctrl+M models | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
             );
             return;
           case '/model':
@@ -1246,6 +1413,7 @@ export function App({
       exit,
       abortActiveGeneration,
       startNewChat,
+      toggleTemporaryChat,
       flashNotice,
       models,
       client,
@@ -1333,7 +1501,9 @@ export function App({
           const modelLabel = selectedModelId ?? '(no model)';
           const modelStart = 13;
           const modelEnd = modelStart + modelLabel.length;
+          const tempBadgeWidth = isTemporary ? 7 : 0;
           const badgeWidth =
+            tempBadgeWidth +
             (features.web_search ? 6 : 0) +
             (features.code_interpreter ? 7 : 0) +
             (features.image_generation ? 6 : 0) +
@@ -1344,15 +1514,21 @@ export function App({
           const contentStartX =
             rightStartX + Math.max(0, rightBudget - badgeWidth - accountText.length);
           const accountStartX = contentStartX + badgeWidth;
+          const onTempBadge =
+            isTemporary &&
+            mouseEvt.x >= contentStartX &&
+            mouseEvt.x < contentStartX + tempBadgeWidth;
           const onWebBadge =
             features.web_search &&
-            mouseEvt.x >= contentStartX &&
-            mouseEvt.x < contentStartX + 6;
+            mouseEvt.x >= contentStartX + tempBadgeWidth &&
+            mouseEvt.x < contentStartX + tempBadgeWidth + 6;
 
           if (mouseEvt.x >= modelStart && mouseEvt.x <= modelEnd) {
             setModal({ kind: 'model', tab: 'models' });
           } else if (mouseEvt.x >= rightStartX) {
-            if (onWebBadge || mouseEvt.x >= accountStartX) {
+            if (onTempBadge) {
+              toggleTemporaryChat();
+            } else if (onWebBadge || mouseEvt.x >= accountStartX) {
               setModal({ kind: 'auth' });
             } else if (badgeWidth > 0) {
               setModal(
@@ -1400,6 +1576,8 @@ export function App({
     composerHeight,
     columns,
     selectedModelId,
+    isTemporary,
+    toggleTemporaryChat,
     features,
     selectedToolIds.length,
     attachments.length,
@@ -1523,6 +1701,10 @@ export function App({
       }
       if (key.ctrl && input === 'n') {
         startNewChat();
+        return;
+      }
+      if (key.ctrl && input === 't') {
+        toggleTemporaryChat();
       }
     },
     { isActive: modal === null },
@@ -1537,6 +1719,7 @@ export function App({
         modelId={selectedModelId}
         chatTitle={chatObj.title}
         folderName={activeFolderName}
+        isTemporary={isTemporary}
         features={features}
         attachments={attachments}
         selectedToolCount={selectedToolIds.length}
@@ -1706,6 +1889,7 @@ export function App({
             <ChatMetaModal
               client={client}
               chatId={modal.targetChatId ?? activeChatId}
+              isTemporary={isTemporary && !modal.targetChatId}
               folders={folders}
               currentFolderId={activeFolderId}
               initialTab={modal.tab}
@@ -1858,10 +2042,11 @@ export function App({
             )}
 
             <ChatView
-              chatKey={activeChatId ?? 'draft'}
+              chatKey={activeChatId ?? (isTemporary ? 'temp' : 'draft')}
               chat={chatObj}
               messages={activeBranch}
               isStreaming={isStreaming}
+              isTemporary={isTemporary}
               focused={focus === 'chat'}
               allowArrowScroll={focus === 'composer' && modal === null}
               externalScroll={chatScrollRequest}
@@ -1898,7 +2083,7 @@ export function App({
               onSwitchBranch={(msgId, dir) => {
                 const switched = switchBranch(chatObj, msgId, dir);
                 setChatObj(switched);
-                if (activeChatId) {
+                if (activeChatId && !isTemporary) {
                   void client
                     .updateChat(activeChatId, switched)
                     .then(() => client.markChatRead(activeChatId))
@@ -1928,6 +2113,7 @@ export function App({
             onSubmit={(val) => void handleSendMessage(val)}
             focused={focus === 'composer'}
             isStreaming={isStreaming}
+            isTemporary={isTemporary}
             attachments={attachments}
             queuedMessages={queuedMessages}
             slashCompletion={slashCompletion}
@@ -1942,7 +2128,14 @@ export function App({
           dimColor={!displayNotice}
           wrap="truncate-end"
         >
-          {displayNotice ?? (isStreaming ? STREAMING_TOOLTIP : DEFAULT_TOOLTIP)}
+          {displayNotice ??
+            (isStreaming
+              ? STREAMING_TOOLTIP
+              : isTemporary
+                ? isTemporaryChatEnforced(user)
+                  ? TEMP_ENFORCED_TOOLTIP
+                  : TEMP_TOOLTIP
+                : DEFAULT_TOOLTIP)}
         </Text>
       </Box>
     </Box>

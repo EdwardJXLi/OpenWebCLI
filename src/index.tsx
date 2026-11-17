@@ -86,7 +86,11 @@ program
   .option('--token <token>', 'API key or JWT token override')
   .option('-c, --chat <id>', 'Open a specific chat ID in the TUI')
   .option('-m, --model <model>', 'Initial model ID for the TUI')
-  .action(async (opts: GlobalCliOptions & { chat?: string; model?: string }) => {
+  .option('-T, --temporary', 'Start the TUI in temporary chat mode')
+  .action(
+    async (
+      opts: GlobalCliOptions & { chat?: string; model?: string; temporary?: boolean },
+    ) => {
     const connection = await resolveConnection({
       profile: opts.profile,
       url: opts.url,
@@ -109,6 +113,7 @@ program
           initialConnection={connection}
           initialChatId={opts.chat}
           initialModelId={opts.model}
+          initialTemporary={opts.temporary}
           initialProfile={opts.profile}
           initialUrl={opts.url}
         />,

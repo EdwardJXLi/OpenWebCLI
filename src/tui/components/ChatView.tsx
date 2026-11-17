@@ -196,6 +196,7 @@ export interface ChatViewProps {
   chat: ChatObject;
   messages: ChatMessageNode[];
   isStreaming: boolean;
+  isTemporary?: boolean;
   focused: boolean;
   allowArrowScroll?: boolean;
   externalScroll?: { seq: number; delta: number };
@@ -218,6 +219,7 @@ export function ChatView({
   chat,
   messages,
   isStreaming,
+  isTemporary = false,
   focused,
   allowArrowScroll = false,
   externalScroll,
@@ -307,22 +309,43 @@ export function ChatView({
 
   const { renderedLines, messageRanges } = useMemo(() => {
     if (messages.length === 0) {
-      const emptyLines: RenderedLine[] = [
-        { key: 'empty-0', ansi: '' },
-        {
-          key: 'empty-1',
-          ansi: `  ${chalk.bold.cyan('◆ OpenWebCLI')}`,
-        },
-        { key: 'empty-2', ansi: '' },
-        {
-          key: 'empty-3',
-          ansi: `  ${chalk.green.bold('Ctrl+M')} models  ${chalk.cyan.bold('Ctrl+K')} commands  ${chalk.yellow.bold('Ctrl+B')} sidebar`,
-        },
-        {
-          key: 'empty-4',
-          ansi: `  ${chalk.magenta.bold('/knowledge')} RAG  ${chalk.blue.bold('/tools')} tools  ${chalk.gray.bold('Tab / Shift+Tab')} focus`,
-        },
-      ];
+      const emptyLines: RenderedLine[] = isTemporary
+        ? [
+            { key: 'empty-0', ansi: '' },
+            {
+              key: 'empty-1',
+              ansi: `  ${chalk.bold.cyan('◆ OpenWebCLI')} ${chalk.bold.yellow('(Temporary)')}`,
+            },
+            {
+              key: 'empty-2',
+              ansi: `  ${chalk.dim('Not saved to chat history.')}`,
+            },
+            { key: 'empty-3', ansi: '' },
+            {
+              key: 'empty-4',
+              ansi: `  ${chalk.green.bold('Ctrl+M')} models  ${chalk.cyan.bold('Ctrl+K')} commands  ${chalk.yellow.bold('Ctrl+T')} exit temp`,
+            },
+            {
+              key: 'empty-5',
+              ansi: `  ${chalk.magenta.bold('/knowledge')} RAG  ${chalk.blue.bold('/tools')} tools  ${chalk.gray.bold('Tab')} focus`,
+            },
+          ]
+        : [
+            { key: 'empty-0', ansi: '' },
+            {
+              key: 'empty-1',
+              ansi: `  ${chalk.bold.cyan('◆ OpenWebCLI')}`,
+            },
+            { key: 'empty-2', ansi: '' },
+            {
+              key: 'empty-3',
+              ansi: `  ${chalk.green.bold('Ctrl+M')} models  ${chalk.cyan.bold('Ctrl+K')} commands  ${chalk.yellow.bold('Ctrl+T')} temp`,
+            },
+            {
+              key: 'empty-4',
+              ansi: `  ${chalk.magenta.bold('/knowledge')} RAG  ${chalk.blue.bold('/tools')} tools  ${chalk.gray.bold('Tab')} focus`,
+            },
+          ];
       return {
         renderedLines: emptyLines,
         messageRanges: [] as Array<{ start: number; end: number }>,
@@ -646,6 +669,7 @@ export function ChatView({
     innerWidth,
     contentWidth,
     isStreaming,
+    isTemporary,
     expandedSources,
     serverUrl,
   ]);
@@ -1177,7 +1201,11 @@ export function ChatView({
       ) : (
         <Box justifyContent="space-between" width={innerWidth} height={1}>
           <Box width={footerBudget} height={1}>
-            <Text dimColor={!focused} color={focused ? 'cyan' : undefined} wrap="truncate-end">
+            <Text
+              dimColor={!focused}
+              color={focused ? 'cyan' : undefined}
+              wrap="truncate-end"
+            >
               {footerText}
             </Text>
           </Box>

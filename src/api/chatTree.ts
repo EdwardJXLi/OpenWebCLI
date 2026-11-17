@@ -4,6 +4,8 @@ import type {
   ChatMessageNode,
   ChatObject,
   ChatParams,
+  OutputContentPart,
+  OutputItem,
 } from './types.js';
 
 export function createId(): string {
@@ -431,6 +433,344 @@ export function createRegenerateBranch(
     chat: nextChat,
     assistantMessageId: newAssistantId,
   };
+}
+
+function findOutputItemIndex(
+  output: OutputItem[],
+  event: Record<string, unknown>,
+  fallbackType?: string,
+): number {
+  const itemId = typeof event.item_id === 'string' ? event.item_id : undefined;
+  if (itemId) {
+    const byId = output.findIndex((item) => item?.id === itemId);
+    if (byId !== -1) {
+      return byId;
+    }
+  }
+
+  const outputIndex = typeof event.output_index === 'number' ? event.output_index : undefined;
+  if (
+    outputIndex !== undefined &&
+    outputIndex >= 0 &&
+    outputIndex < output.length &&
+    (!fallbackType || output[outputIndex]?.type === fallbackType)
+  ) {
+    return outputIndex;
+  }
+
+  if (fallbackType) {
+    for (let i = output.length - 1; i >= 0; i--) {
+      if (output[i]?.type === fallbackType) {
+        return i;
+      }
+    }
+  }
+
+  return -1;
+}
+
+function ensureContentPart(
+  parts: OutputContentPart[] | undefined,
+  index: number,
+  defaultType: string,
+): OutputContentPart[] {
+  const next = Array.isArray(parts) ? parts.map((p) => ({ ...p })) : [];
+  while (next.length <= index) {
+    next.push({ type: defaultType, text: '' });
+  }
+  if (!next[index]) {
+    next[index] = { type: defaultType, text: '' };
+  }
+  return next;
+}
+
+export function applyResponseStreamEvent(
+  currentOutput: OutputItem[] | undefined,
+  event: Record<string, unknown>,
+): OutputItem[] {
+  const eventType = typeof event.type === 'string' ? event.type : '';
+  const output = Array.isArray(currentOutput)
+    ? currentOutput.map((item) => ({ ...item }))
+    : [];
+
+  if (
+    eventType === 'response.completed' ||
+    eventType === 'response.done' ||
+    eventType === 'response.incomplete'
+  ) {
+    const response =
+      event.response && typeof event.response === 'object'
+        ? (event.response as Record<string, unknown>)
+        : undefined;
+    if (response && Array.isArray(response.output)) {
+      return (response.output as OutputItem[]).map((item) => ({ ...item }));
+    }
+    return output;
+  }
+
+  if (eventType === 'response.output_item.added' || eventType === 'response.output_item.done') {
+    const item =
+      event.item && typeof event.item === 'object'
+        ? ({ ...(event.item as OutputItem) } as OutputItem)
+        : undefined;
+    if (!item) {
+      return output;
+    }
+    const existingIdx = item.id
+      ? output.findIndex((existing) => existing?.id === item.id)
+      : typeof event.output_index === 'number' &&
+          event.output_index >= 0 &&
+          event.output_index < output.length
+        ? event.output_index
+        : -1;
+    if (existingIdx !== -1) {
+      output[existingIdx] = { ...output[existingIdx], ...item };
+    } else {
+      output.push(item);
+    }
+    return output;
+  }
+
+  if (eventType === 'response.content_part.added' || eventType === 'response.content_part.done') {
+    const part =
+      event.part && typeof event.part === 'object'
+        ? ({ ...(event.part as OutputContentPart) } as OutputContentPart)
+        : undefined;
+    if (!part) {
+      return output;
+    }
+    let idx = findOutputItemIndex(output, event, 'message');
+    if (idx === -1) {
+      output.push({
+        type: 'message',
+        role: 'assistant',
+        ...(typeof event.item_id === 'string' ? { id: event.item_id } : {}),
+        content: [],
+      });
+      idx = output.length - 1;
+    }
+    const target = { ...output[idx]! };
+    const contentIndex =
+      typeof event.content_index === 'number' && event.content_index >= 0
+        ? event.content_index
+        : Array.isArray(target.content)
+          ? target.content.length
+          : 0;
+    const parts = ensureContentPart(target.content, contentIndex, part.type ?? 'output_text');
+    parts[contentIndex] = { ...parts[contentIndex], ...part };
+    target.content = parts;
+    output[idx] = target;
+    return output;
+  }
+
+  if (eventType === 'response.output_text.delta' || eventType === 'response.output_text.done') {
+    let idx = findOutputItemIndex(output, event, 'message');
+    if (idx === -1) {
+      output.push({
+        type: 'message',
+        role: 'assistant',
+        ...(typeof event.item_id === 'string' ? { id: event.item_id } : {}),
+        content: [],
+      });
+      idx = output.length - 1;
+    }
+    const target = { ...output[idx]! };
+    const contentIndex =
+      typeof event.content_index === 'number' && event.content_index >= 0
+        ? event.content_index
+        : 0;
+    const parts = ensureContentPart(target.content, contentIndex, 'output_text');
+    const prevText = typeof parts[contentIndex]?.text === 'string' ? parts[contentIndex]!.text : '';
+    if (eventType === 'response.output_text.delta') {
+      const delta = typeof event.delta === 'string' ? event.delta : '';
+      parts[contentIndex] = { ...parts[contentIndex], type: 'output_text', text: prevText + delta };
+    } else if (typeof event.text === 'string') {
+      parts[contentIndex] = { ...parts[contentIndex], type: 'output_text', text: event.text };
+    }
+    target.content = parts;
+    output[idx] = target;
+    return output;
+  }
+
+  if (
+    eventType === 'response.reasoning_summary_part.added' ||
+    eventType === 'response.reasoning_summary_part.done'
+  ) {
+    const part =
+      event.part && typeof event.part === 'object'
+        ? ({ ...(event.part as OutputContentPart) } as OutputContentPart)
+        : undefined;
+    if (!part) {
+      return output;
+    }
+    let idx = findOutputItemIndex(output, event, 'reasoning');
+    if (idx === -1) {
+      output.push({
+        type: 'reasoning',
+        ...(typeof event.item_id === 'string' ? { id: event.item_id } : {}),
+        summary: [],
+      });
+      idx = output.length - 1;
+    }
+    const target = { ...output[idx]! };
+    const summaryIndex =
+      typeof event.summary_index === 'number' && event.summary_index >= 0
+        ? event.summary_index
+        : Array.isArray(target.summary)
+          ? target.summary.length
+          : 0;
+    const existingSummary = Array.isArray(target.summary) ? target.summary : [];
+    const parts = ensureContentPart(existingSummary, summaryIndex, part.type ?? 'summary_text');
+    parts[summaryIndex] = { ...parts[summaryIndex], ...part };
+    target.summary = parts;
+    output[idx] = target;
+    return output;
+  }
+
+  if (
+    eventType === 'response.reasoning_summary_text.delta' ||
+    eventType === 'response.reasoning_summary_text.done'
+  ) {
+    let idx = findOutputItemIndex(output, event, 'reasoning');
+    if (idx === -1) {
+      output.push({
+        type: 'reasoning',
+        ...(typeof event.item_id === 'string' ? { id: event.item_id } : {}),
+        summary: [],
+      });
+      idx = output.length - 1;
+    }
+    const target = { ...output[idx]! };
+    const summaryIndex =
+      typeof event.summary_index === 'number' && event.summary_index >= 0
+        ? event.summary_index
+        : 0;
+    const existingSummary = Array.isArray(target.summary) ? target.summary : [];
+    const parts = ensureContentPart(existingSummary, summaryIndex, 'summary_text');
+    const prevText = typeof parts[summaryIndex]?.text === 'string' ? parts[summaryIndex]!.text : '';
+    if (eventType === 'response.reasoning_summary_text.delta') {
+      const delta = typeof event.delta === 'string' ? event.delta : '';
+      parts[summaryIndex] = {
+        ...parts[summaryIndex],
+        type: 'summary_text',
+        text: prevText + delta,
+      };
+    } else if (typeof event.text === 'string') {
+      parts[summaryIndex] = {
+        ...parts[summaryIndex],
+        type: 'summary_text',
+        text: event.text,
+      };
+    }
+    target.summary = parts;
+    output[idx] = target;
+    return output;
+  }
+
+  if (
+    eventType === 'response.reasoning_text.delta' ||
+    eventType === 'response.reasoning_text.done' ||
+    eventType === 'response.reasoning.delta'
+  ) {
+    let idx = findOutputItemIndex(output, event, 'reasoning');
+    if (idx === -1) {
+      output.push({
+        type: 'reasoning',
+        ...(typeof event.item_id === 'string' ? { id: event.item_id } : {}),
+        content: [],
+      });
+      idx = output.length - 1;
+    }
+    const target = { ...output[idx]! };
+    const contentIndex =
+      typeof event.content_index === 'number' && event.content_index >= 0
+        ? event.content_index
+        : 0;
+    const parts = ensureContentPart(target.content, contentIndex, 'reasoning_text');
+    const prevText = typeof parts[contentIndex]?.text === 'string' ? parts[contentIndex]!.text : '';
+    if (eventType.endsWith('.delta')) {
+      const delta = typeof event.delta === 'string' ? event.delta : '';
+      parts[contentIndex] = {
+        ...parts[contentIndex],
+        type: 'reasoning_text',
+        text: prevText + delta,
+      };
+    } else if (typeof event.text === 'string') {
+      parts[contentIndex] = {
+        ...parts[contentIndex],
+        type: 'reasoning_text',
+        text: event.text,
+      };
+    }
+    target.content = parts;
+    output[idx] = target;
+    return output;
+  }
+
+  if (
+    eventType === 'response.function_call_arguments.delta' ||
+    eventType === 'response.function_call_arguments.done'
+  ) {
+    let idx = findOutputItemIndex(output, event, 'function_call');
+    if (idx === -1) {
+      output.push({
+        type: 'function_call',
+        ...(typeof event.item_id === 'string' ? { id: event.item_id } : {}),
+        arguments: '',
+      });
+      idx = output.length - 1;
+    }
+    const target = { ...output[idx]! };
+    const prevArgs = typeof target.arguments === 'string' ? target.arguments : '';
+    if (eventType === 'response.function_call_arguments.delta') {
+      const delta = typeof event.delta === 'string' ? event.delta : '';
+      target.arguments = prevArgs + delta;
+    } else if (typeof event.arguments === 'string') {
+      target.arguments = event.arguments;
+    }
+    output[idx] = target;
+    return output;
+  }
+
+  if (
+    eventType === 'response.code_interpreter_call_code.delta' ||
+    eventType === 'response.code_interpreter_call_code.done'
+  ) {
+    let idx = findOutputItemIndex(output, event, 'code_interpreter_call');
+    if (idx === -1) {
+      output.push({
+        type: 'code_interpreter_call',
+        ...(typeof event.item_id === 'string' ? { id: event.item_id } : {}),
+        code: '',
+      });
+      idx = output.length - 1;
+    }
+    const target = { ...output[idx]! };
+    const prevCode = typeof target.code === 'string' ? target.code : '';
+    if (eventType === 'response.code_interpreter_call_code.delta') {
+      const delta = typeof event.delta === 'string' ? event.delta : '';
+      target.code = prevCode + delta;
+    } else if (typeof event.code === 'string') {
+      target.code = event.code;
+    }
+    output[idx] = target;
+    return output;
+  }
+
+  if (
+    eventType === 'response.code_interpreter_call.in_progress' ||
+    eventType === 'response.code_interpreter_call.interpreting' ||
+    eventType === 'response.code_interpreter_call.completed'
+  ) {
+    const idx = findOutputItemIndex(output, event, 'code_interpreter_call');
+    if (idx !== -1) {
+      const status = eventType.split('.').pop();
+      output[idx] = { ...output[idx], status };
+    }
+    return output;
+  }
+
+  return output;
 }
 
 function partsToText(parts: Array<{ type?: string; text?: unknown }> | string | undefined): string {

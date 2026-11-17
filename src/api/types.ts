@@ -35,6 +35,16 @@ export interface ServerConfig {
   [key: string]: unknown;
 }
 
+export interface SessionUserPermissions {
+  chat?: {
+    temporary?: boolean;
+    temporary_enforced?: boolean;
+    [key: string]: unknown;
+  };
+  features?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface SigninResult {
   id?: string;
   email?: string;
@@ -44,7 +54,7 @@ export interface SigninResult {
   token?: string;
   token_type?: string;
   expires_at?: number | null;
-  permissions?: Record<string, unknown>;
+  permissions?: SessionUserPermissions;
   next_step?: 'mfa' | 'pending' | string;
   challenge_token?: string;
 }
@@ -55,7 +65,7 @@ export interface SessionUser {
   name: string;
   role: string;
   profile_image_url?: string;
-  permissions?: Record<string, unknown>;
+  permissions?: SessionUserPermissions;
   token?: string;
   expires_at?: number | null;
 }
@@ -70,6 +80,7 @@ export interface UserSettings {
     memory?: boolean;
     tools?: string[];
     terminalId?: string | null;
+    temporaryChatByDefault?: boolean;
     [key: string]: unknown;
   };
   [key: string]: unknown;
@@ -182,6 +193,7 @@ export interface OutputItem {
   output?: OutputContentPart[];
   code?: string;
   lang?: string;
+  role?: string;
   [key: string]: unknown;
 }
 
