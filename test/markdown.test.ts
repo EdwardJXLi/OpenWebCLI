@@ -50,6 +50,39 @@ describe('markdown renderer', () => {
     assert.deepEqual(wrapDisplayWidth('hello world', 7), ['hello', 'world']);
   });
 
+  it('fills the available width with aligned closed text and code borders', () => {
+    for (const language of ['', 'text', 'md', 'ts']) {
+      const lines = renderMarkdownLines(`\`\`\`${language}\n  hello\n\n  日本\n\`\`\``, 60)
+        .map((line) => slicePlainColumns(line.text, 0, Infinity));
+      const boxWidth = displayWidth(lines[0]!);
+      assert.equal(boxWidth, 60);
+      assert.ok(lines.every((line) => displayWidth(line) === boxWidth));
+      assert.ok(lines[0]!.startsWith('┌') && lines[0]!.endsWith('┐'));
+      assert.ok(lines.at(-1)!.startsWith('└') && lines.at(-1)!.endsWith('┘'));
+      assert.ok(lines.slice(1, -1).every((line) => line.startsWith('│ ') && line.endsWith(' │')));
+      assert.equal(lines[1]!.slice(2, -2).trimEnd(), '  hello');
+      assert.equal(lines[2]!.slice(2, -2).trim(), '');
+      assert.equal(lines[3]!.slice(2, -2).trimEnd(), '  日本');
+    }
+  });
+
+  it('keeps code borders intact while wrapping Unicode, indentation, and linked URLs', () => {
+    const url = 'https://example.com/long/path/to/documentation';
+    const content = `    日本😀  ${url}`;
+    for (const width of [20, 24, 40]) {
+      const lines = renderMarkdownLines(`\`\`\`very-long-language-label-日本\n${content}\n\`\`\``, width);
+      const plain = lines.map((line) => slicePlainColumns(line.text, 0, Infinity));
+      assert.ok(plain.every((line) => displayWidth(line) === width));
+      assert.ok(plain[0]!.endsWith('┐'));
+      assert.ok(plain.at(-1)!.endsWith('┘'));
+      assert.ok(plain.slice(1, -1).every((line) => line.startsWith('│ ') && line.endsWith(' │')));
+      assert.equal(plain.slice(1, -1).map((line) => line.slice(2, -2).trimEnd()).join(''), content);
+      const links = lines.flatMap((line) => line.links);
+      assert.ok(links.length > 1);
+      assert.ok(links.every((link) => link.url === url && link.startCol >= 2 && link.endCol <= width - 2));
+    }
+  });
+
   it('extracts accurate link spans and OSC 8 sequences for markdown and code URLs', () => {
     const sample = [
       'Visit [Docs](https://example.com/docs) or https://openwebui.com',

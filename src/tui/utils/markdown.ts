@@ -581,16 +581,19 @@ function renderBlockTokens(tokens: Token[], width: number): string[] {
       }
       case 'code': {
         const c = token as Tokens.Code;
-        const lang = c.lang ? ` ${c.lang} ` : '';
-        const borderWidth = Math.max(20, width);
-        lines.push(chalk.dim(`┌─${lang}${'─'.repeat(Math.max(2, borderWidth - lang.length - 2))}`));
-        for (const rawCodeLine of c.text.split('\n')) {
-          const wrappedCode = wrapLine(rawCodeLine, Math.max(16, borderWidth - 2));
-          for (const codeLine of wrappedCode.length > 0 ? wrappedCode : ['']) {
-            lines.push(`${chalk.dim('│')} ${linkifyCodeLine(codeLine)}`);
+        const codeLines = c.text.split('\n');
+        const language = c.lang ? ` ${c.lang} ` : '';
+        const borderWidth = width;
+        const lang = wrapAnsiLines(language, borderWidth - 3)[0]!;
+        const codeWidth = borderWidth - 4;
+        lines.push(chalk.dim(`┌─${lang}${'─'.repeat(borderWidth - displayWidth(lang) - 3)}┐`));
+        for (const rawCodeLine of codeLines) {
+          for (const codeLine of wrapAnsiLines(linkifyCodeLine(rawCodeLine), codeWidth)) {
+            const padding = ' '.repeat(Math.max(0, codeWidth - displayWidth(codeLine)));
+            lines.push(`${chalk.dim('│')} ${codeLine}${padding} ${chalk.dim('│')}`);
           }
         }
-        lines.push(chalk.dim(`└${'─'.repeat(Math.max(2, borderWidth - 1))}`), '');
+        lines.push(chalk.dim(`└${'─'.repeat(borderWidth - 2)}┘`), '');
         break;
       }
       case 'blockquote': {
