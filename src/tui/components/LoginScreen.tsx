@@ -186,14 +186,15 @@ export function LoginScreen({
     const user = await client.getSessionUser();
     const profileName = profileInput.trim() || 'default';
 
-    await upsertProfile(profileName, {
+    const config = await upsertProfile(profileName, {
       url: normalizedUrl,
       token,
       authType,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
       email: user.email || fallbackEmail,
       name: user.name || fallbackName,
-    });
+    }, { preservePreferences: true });
+    const savedProfile = config.profiles[profileName]!;
 
     onAuthenticated(client, {
       profileName,
@@ -203,6 +204,8 @@ export function LoginScreen({
       headers,
       email: user.email || fallbackEmail,
       name: user.name || fallbackName,
+      defaultModel: savedProfile.defaultModel,
+      defaultSystemPrompt: savedProfile.defaultSystemPrompt,
     });
   };
 
@@ -230,7 +233,7 @@ export function LoginScreen({
     }
   };
 
-  const selectMethod = (option: MethodOption) => {
+  const selectMethod = async (option: MethodOption) => {
     setSelectedMethod(option);
     setCredField(0);
     setError(null);
@@ -240,7 +243,7 @@ export function LoginScreen({
     if (option.id === 'oidc') {
       const provider = option.provider ?? 'oidc';
       const loginUrl = buildOAuthLoginUrl(normalizedUrl, provider);
-      const opened = openExternalUrl(loginUrl);
+      const opened = await openExternalUrl(loginUrl);
       setInfo(
         opened
           ? `Opened ${loginUrl} in your browser.`
@@ -395,7 +398,7 @@ export function LoginScreen({
       } else if (key.downArrow || input === 'j') {
         setMethodIdx((i) => Math.min(methodOptions.length - 1, i + 1));
       } else if (key.return && methodOptions[safeMethodIdx]) {
-        selectMethod(methodOptions[safeMethodIdx]!);
+        void selectMethod(methodOptions[safeMethodIdx]!);
       }
       return;
     }
@@ -404,8 +407,9 @@ export function LoginScreen({
       if (selectedMethod.id === 'oidc' && key.ctrl && input === 'o') {
         const provider = selectedMethod.provider ?? 'oidc';
         const loginUrl = buildOAuthLoginUrl(normalizedUrl, provider);
-        openExternalUrl(loginUrl);
-        setInfo(`Opened ${loginUrl}`);
+        void openExternalUrl(loginUrl).then((opened) => {
+          setInfo(opened ? `Opened ${loginUrl}` : `Open ${loginUrl} in your browser to sign in.`);
+        });
         return;
       }
       if (selectedMethod.id === 'oidc' && key.tab) {
@@ -469,7 +473,7 @@ export function LoginScreen({
           const span = i === safeMethodIdx ? 2 : 1;
           if (localY >= rowCursor && localY < rowCursor + span) {
             setMethodIdx(i);
-            selectMethod(methodOptions[i]!);
+            void selectMethod(methodOptions[i]!);
             return;
           }
           rowCursor += span;

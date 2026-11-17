@@ -5,31 +5,36 @@ export function buildOAuthLoginUrl(baseUrl: string, provider: string): string {
   return `${cleanBase}/oauth/${encodeURIComponent(provider)}/login`;
 }
 
-export function openExternalUrl(url: string): boolean {
-  try {
-    let command: string;
-    let args: string[];
+export function openExternalUrl(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      let command: string;
+      let args: string[];
 
-    if (process.platform === 'darwin') {
-      command = 'open';
-      args = [url];
-    } else if (process.platform === 'win32') {
-      command = 'cmd';
-      args = ['/c', 'start', '', url];
-    } else {
-      command = 'xdg-open';
-      args = [url];
+      if (process.platform === 'darwin') {
+        command = 'open';
+        args = [url];
+      } else if (process.platform === 'win32') {
+        command = 'cmd';
+        args = ['/c', 'start', '', url];
+      } else {
+        command = 'xdg-open';
+        args = [url];
+      }
+
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.once('error', () => resolve(false));
+      child.once('spawn', () => {
+        child.unref();
+        resolve(true);
+      });
+    } catch {
+      resolve(false);
     }
-
-    const child = spawn(command, args, {
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
+  });
 }
 
 export function extractTokenFromInput(rawInput: string): string {

@@ -255,7 +255,7 @@ export function registerAuthCommand(program: Command): void {
           const loginUrl = buildOAuthLoginUrl(serverUrl, provider);
           process.stderr.write(`OpenWebUI OIDC/OAuth URL: ${loginUrl}\n`);
           if (cmdOpts.browser !== false) {
-            const opened = openExternalUrl(loginUrl);
+            const opened = await openExternalUrl(loginUrl);
             if (!opened) {
               process.stderr.write('Could not launch browser automatically; open the URL above manually.\n');
             }
@@ -309,7 +309,7 @@ export function registerAuthCommand(program: Command): void {
         email: userEmail,
         name: userName,
         defaultModel: cmdOpts.model,
-      });
+      }, { preservePreferences: true });
 
       process.stdout.write(
         `Authenticated as ${userName ?? userEmail ?? user.id} (${user.role}) on ${serverUrl} [profile: ${profileName}]\n`,
@@ -358,7 +358,17 @@ export function registerAuthCommand(program: Command): void {
     .action(async (cmdOpts: { json?: boolean }) => {
       const config = await loadConfig();
       if (cmdOpts.json) {
-        process.stdout.write(`${JSON.stringify(config, null, 2)}\n`);
+        const profiles = Object.fromEntries(Object.entries(config.profiles).map(([name, profile]) => [
+          name,
+          {
+            ...profile,
+            token: profile.token ? '[REDACTED]' : undefined,
+            headers: profile.headers
+              ? Object.fromEntries(Object.keys(profile.headers).map((header) => [header, '[REDACTED]']))
+              : undefined,
+          },
+        ]));
+        process.stdout.write(`${JSON.stringify({ ...config, profiles }, null, 2)}\n`);
         return;
       }
 

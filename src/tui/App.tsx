@@ -307,7 +307,7 @@ export function App({
   }, [client, flashNotice]);
 
   const connectMcpTool = useCallback(
-    (tool: ToolItem) => {
+    async (tool: ToolItem) => {
       const serverId = tool.id.split(':').at(-1) ?? '';
       if (!serverId || !tool.id.startsWith('server:mcp:')) {
         flashNotice('This tool server does not use browser authentication.');
@@ -316,7 +316,7 @@ export function App({
       const authUrl = `${connection.url}/oauth/clients/${encodeURIComponent(
         `mcp:${serverId}`,
       )}/authorize`;
-      if (openExternalUrl(authUrl)) {
+      if (await openExternalUrl(authUrl)) {
         flashNotice('Complete sign-in in the browser, then press r to refresh tools.');
       } else {
         flashNotice(`Open this URL to authorize the MCP server: ${authUrl}`);
@@ -2101,8 +2101,9 @@ export function App({
                 });
               }}
               onOpenUrl={(url) => {
-                const ok = openExternalUrl(url);
-                flashNotice(ok ? `Opened ${url}` : `Could not open ${url}`);
+                void openExternalUrl(url).then((ok) => {
+                  flashNotice(ok ? `Opened ${url}` : `Could not open ${url}`);
+                });
               }}
             />
           </Box>

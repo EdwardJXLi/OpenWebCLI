@@ -1,4 +1,5 @@
 import readline from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { stdin as input, stderr as output } from 'node:process';
 import { OpenWebUIClient } from '../api/client.js';
 import { resolveConnection, type ConnectionOverrides } from '../config/store.js';
@@ -63,25 +64,32 @@ export async function promptLine(
 
 export async function promptSecret(question: string): Promise<string> {
   if (!input.isTTY) {
-    return promptLine(question);
+    const rl = readline.createInterface({ input, output });
+    return new Promise((resolve) => {
+      rl.question(`${question}: `, (answer) => {
+        rl.close();
+        resolve(answer);
+      });
+    });
   }
 
   return new Promise((resolve) => {
     output.write(`${question}: `);
     let value = '';
+    const decoder = new StringDecoder('utf8');
     const wasRaw = input.isRaw;
     input.setRawMode(true);
     input.resume();
 
-    const onData = (chunk: Buffer) => {
-      const str = chunk.toString('utf8');
+    const onData = (chunk: Buffer | string) => {
+      const str = typeof chunk === 'string' ? chunk : decoder.write(chunk);
       for (const ch of str) {
         if (ch === '\r' || ch === '\n') {
           input.setRawMode(Boolean(wasRaw));
           input.pause();
           input.removeListener('data', onData);
           output.write('\n');
-          resolve(value.trim());
+          resolve(value);
           return;
         }
         if (ch === '\u0003') {
@@ -93,7 +101,7 @@ export async function promptSecret(question: string): Promise<string> {
         }
         if (ch === '\u007f' || ch === '\b') {
           if (value.length > 0) {
-            value = value.slice(0, -1);
+            value = Array.from(value).slice(0, -1).join('');
           }
         } else {
           value += ch;

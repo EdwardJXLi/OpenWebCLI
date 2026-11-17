@@ -43,6 +43,8 @@ export function AuthProfilesModal({
     void loadConfig().then((cfg) => {
       setProfiles(Object.keys(cfg.profiles));
       setActive(cfg.activeProfile);
+    }).catch((err: unknown) => {
+      setStatus(err instanceof Error ? err.message : 'Unable to load profiles');
     });
     void client.getConfig().then(setServerConfig).catch(() => {});
   }, [client]);
@@ -50,6 +52,15 @@ export function AuthProfilesModal({
   const providers = serverConfig?.oauth?.providers
     ? Object.keys(serverConfig.oauth.providers)
     : [];
+
+  const activateProfile = (target: string) => {
+    void setActiveProfile(target).then(() => {
+      setActive(target);
+      setStatus(`Default profile switched to "${target}" (restart owcli to reconnect)`);
+    }).catch((err: unknown) => {
+      setStatus(err instanceof Error ? err.message : 'Unable to switch profile');
+    });
+  };
 
   useInput((input, key) => {
     if (key.escape) {
@@ -61,11 +72,7 @@ export function AuthProfilesModal({
     } else if (key.downArrow) {
       setIdx((i) => Math.min(Math.max(0, profiles.length - 1), i + 1));
     } else if (key.return && profiles[idx]) {
-      const target = profiles[idx]!;
-      void setActiveProfile(target).then(() => {
-        setActive(target);
-        setStatus(`Default profile switched to "${target}" (restart owcli to reconnect)`);
-      });
+      activateProfile(profiles[idx]!);
     } else if (input === 'l') {
       onClose();
       onOpenLogin();
@@ -74,8 +81,9 @@ export function AuthProfilesModal({
       onLogout();
     } else if (input === 'o' && providers.length > 0) {
       const url = buildOAuthLoginUrl(connection.url, providers[0]!);
-      openExternalUrl(url);
-      setStatus(`Opened OIDC login URL: ${url}`);
+      void openExternalUrl(url).then((opened) => {
+        setStatus(opened ? `Opened OIDC login URL: ${url}` : `Open ${url} in your browser to sign in.`);
+      });
     }
   });
 
@@ -96,14 +104,11 @@ export function AuthProfilesModal({
     } else if (evt.action === 'press' && evt.button === 0) {
       const contentY = evt.y - originY - 4;
       const listStart = providers.length > 0 ? 5 : 4;
-      const pIdx = contentY - listStart;
-      if (pIdx >= 0 && pIdx < profiles.length) {
-        const target = profiles[pIdx]!;
-        setIdx(pIdx);
-        void setActiveProfile(target).then(() => {
-          setActive(target);
-          setStatus(`Default profile switched to "${target}" (restart owcli to reconnect)`);
-        });
+      const rowIdx = contentY - listStart;
+      if (rowIdx >= 0 && rowIdx < visibleProfiles.length) {
+        const target = visibleProfiles[rowIdx]!;
+        setIdx(profileStart + rowIdx);
+        activateProfile(target);
       }
     }
   });
