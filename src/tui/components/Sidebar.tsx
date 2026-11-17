@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { ChatTitleIdResponse, FolderItem } from '../../api/types.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
@@ -60,7 +60,7 @@ type SidebarRow =
       folder: FolderItem;
       depth: number;
       expanded: boolean;
-      count: number;
+      count?: number;
     }
   | {
       kind: 'chat';
@@ -129,6 +129,8 @@ export function Sidebar({
   onMoveChatFolder,
   onRefresh,
 }: SidebarProps): React.JSX.Element {
+  // A modal remount must not replay the previous sidebar request.
+  const lastMouseSeqRef = useRef(externalMouse?.seq);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [searching, setSearching] = useState(false);
@@ -231,7 +233,7 @@ export function Sidebar({
           folder,
           depth,
           expanded,
-          count: chatsInFolder.length,
+          count: folderChats[folder.id] ? chatsInFolder.length : undefined,
         });
         if (expanded) {
           out.push({
@@ -333,7 +335,8 @@ export function Sidebar({
   };
 
   useEffect(() => {
-    if (!externalMouse || externalMouse.seq === 0) return;
+    if (!externalMouse || externalMouse.seq === 0 || externalMouse.seq === lastMouseSeqRef.current) return;
+    lastMouseSeqRef.current = externalMouse.seq;
     if (externalMouse.action === 'wheel_up') {
       setScrollTop((s) => Math.max(0, Math.min(s, maxScrollTop) - 2));
       return;
@@ -680,7 +683,7 @@ export function Sidebar({
               }
               const indent = '  '.repeat(row.depth);
               const arrow = row.expanded ? '▾' : '▸';
-              const label = `${indent}${arrow} ${row.folder.name} (${row.count})`;
+              const label = `${indent}${arrow} ${row.folder.name}${row.count === undefined ? '' : ` (${row.count})`}`;
               const clipped =
                 label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
               return (

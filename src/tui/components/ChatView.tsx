@@ -324,7 +324,7 @@ export function ChatView({
             { key: 'empty-3', ansi: '' },
             {
               key: 'empty-4',
-              ansi: `  ${chalk.green.bold('Ctrl+M')} models  ${chalk.cyan.bold('Ctrl+K')} commands  ${chalk.yellow.bold('Ctrl+T')} exit temp`,
+              ansi: `  ${chalk.green.bold('Ctrl+P')} models  ${chalk.cyan.bold('Ctrl+K')} commands  ${chalk.yellow.bold('Ctrl+T')} exit temp`,
             },
             {
               key: 'empty-5',
@@ -340,7 +340,7 @@ export function ChatView({
             { key: 'empty-2', ansi: '' },
             {
               key: 'empty-3',
-              ansi: `  ${chalk.green.bold('Ctrl+M')} models  ${chalk.cyan.bold('Ctrl+K')} commands  ${chalk.yellow.bold('Ctrl+T')} temp`,
+              ansi: `  ${chalk.green.bold('Ctrl+P')} models  ${chalk.cyan.bold('Ctrl+K')} commands  ${chalk.yellow.bold('Ctrl+T')} temp`,
             },
             {
               key: 'empty-4',

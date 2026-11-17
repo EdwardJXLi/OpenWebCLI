@@ -1,0 +1,351 @@
+import { it } from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { App } from '../src/tui/App.js';
+import { OpenWebUIClient } from '../src/api/client.js';
+import { createEmptyChat } from '../src/api/chatTree.js';
+import { mouseEmitter } from '../src/tui/utils/mouse.js';
+import type { ChatObject, ChatResponse, SessionUser, ChatCompletionRequest } from '../src/api/types.js';
+import { renderTerminal } from './terminal.js';
+
+function chatRecord(id: string, chat: ChatObject = createEmptyChat({ title: `CHAT-${id}`, model: 'model' })): ChatResponse {
+  return { id, user_id: 'user', title: chat.title, chat, created_at: 1, updated_at: 1 };
+}
+
+function mockClient(overrides: Partial<OpenWebUIClient> = {}) {
+  const requests: ChatCompletionRequest[] = [];
+  const saved = new Map<string, ChatResponse>([['A', chatRecord('A')]]);
+  const client = new OpenWebUIClient({ url: 'https://example.invalid' });
+  Object.assign(client, {
+    getSessionUser: async () => ({ id: 'user', name: 'User', role: 'admin', email: 'user@example.com' }),
+    listModels: async () => [{ id: 'model' }], getUserSettings: async () => ({}),
+    getConfig: async () => ({}), listTools: async () => [], listFolders: async () => [],
+    listChats: async () => [{ id: 'A', title: 'A', created_at: 1, updated_at: 1 }],
+    listPinnedChats: async () => [], markChatRead: async () => {}, stopChatTasks: async () => {},
+    getChat: async (id: string) => saved.get(id)!,
+    uploadFile: async () => ({ id: 'file', filename: 'private.txt' }), waitForFileProcessed: async () => {},
+    createChat: async (chat: ChatObject) => {
+      const result = chatRecord('created', chat); saved.set(result.id, result); return result;
+    },
+    updateChat: async (id: string, patch: Partial<ChatObject>) => {
+      const record = saved.get(id)!;
+      const updated = { ...record, chat: { ...record.chat, ...patch } };
+      saved.set(id, updated); return updated;
+    },
+    runPersistedChatCompletion: async (payload: ChatCompletionRequest) => { requests.push(payload); return { mode: 'sse' }; },
+    runTemporaryChatCompletion: async (payload: ChatCompletionRequest) => { requests.push(payload); return { mode: 'sse' }; },
+    ...overrides,
+  });
+  return { client, requests, saved };
+}
+
+async function renderApp(client: OpenWebUIClient, initialChatId?: string) {
+  return renderTerminal(React.createElement(App, {
+    client, connection: { url: client.baseUrl, profileName: 'test', defaultModel: 'model', headers: {} }, initialChatId,
+  }), 100, 30);
+}
+
+async function send(terminal: Awaited<ReturnType<typeof renderApp>>, text: string) {
+  await terminal.input(text);
+  await terminal.input('\r');
+}
+
+it('opens the model picker with the advertised shortcut and uses the selection for the first message', async () => {
+  const { client, requests, saved } = mockClient({
+    listModels: async () => [{ id: 'model' }, { id: 'other-model', name: 'Other model' }],
+  });
+  const terminal = await renderApp(client);
+  try {
+    const shortcut = terminal.output().match(/Ctrl\+([A-Z]) models/);
+    assert.ok(shortcut);
+    await terminal.input('Unsent question');
+    terminal.clearOutput();
+    await terminal.input(String.fromCharCode(shortcut[1]!.charCodeAt(0) - 64));
+    assert.equal(requests.length, 0);
+    assert.ok(terminal.output().includes('Models & Parameters'));
+    await terminal.input('other');
+    await terminal.input('\r');
+    await terminal.input('\r');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]?.model, 'other-model');
+    assert.ok(requests[0]?.messages.some((message) => message.content === 'Unsent question'));
+    assert.deepEqual(saved.get('created')?.chat.models, ['other-model']);
+  } finally { terminal.close(); }
+});
+
+for (const newChatAction of ['keyboard', 'mouse'] as const) {
+  it(`keeps a new draft opened by ${newChatAction} when selecting a model after a sidebar click`, async () => {
+    let loads = 0;
+    const { client, requests, saved } = mockClient({
+      listModels: async () => [{ id: 'model' }, { id: 'other-model' }],
+      getChat: async (id) => { loads += 1; return chatRecord(id); },
+    });
+    const terminal = await renderApp(client);
+    try {
+      mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 11 });
+      await terminal.flush();
+      assert.equal(loads, 1);
+      if (newChatAction === 'keyboard') {
+        await terminal.input('\x0e');
+      } else {
+        mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 8 });
+        await terminal.flush();
+        await terminal.flush();
+      }
+      await terminal.input('New draft question');
+      await terminal.input('\x10');
+      await terminal.input('other');
+      await terminal.input('\r');
+      assert.equal(loads, 1);
+      await terminal.input('\r');
+      assert.equal(requests[0]?.model, 'other-model');
+      assert.ok(requests[0]?.messages.some((message) => message.content === 'New draft question'));
+      assert.deepEqual(saved.get('created')?.chat.models, ['other-model']);
+    } finally { terminal.close(); }
+  });
+}
+
+it('keeps the prompt unsent until temporary-chat policy loads', async () => {
+  const session = Promise.withResolvers<SessionUser>();
+  let creates = 0;
+  const { client, requests } = mockClient({
+    getSessionUser: () => session.promise,
+    createChat: async () => { creates += 1; return chatRecord('created'); },
+  });
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, 'Private question');
+    assert.equal(creates, 0);
+    assert.equal(requests.length, 0);
+    session.resolve({ id: 'user', role: 'user', name: 'User', email: 'user@example.com', permissions: { chat: { temporary: true, temporary_enforced: true } } });
+    await terminal.flush();
+    await terminal.input('\r');
+    assert.equal(creates, 0);
+    assert.equal(requests.length, 1);
+    assert.ok(requests[0]?.messages.some((message) => message.content === 'Private question'));
+  } finally { terminal.close(); }
+});
+
+it('does not let a late chat response overwrite a new draft', async () => {
+  const pending = Promise.withResolvers<ChatResponse>();
+  const { client } = mockClient({ getChat: () => pending.promise });
+  const terminal = await renderApp(client);
+  try {
+    await terminal.input('\t');
+    await terminal.input('\x1b[B');
+    await terminal.input('\r');
+    await terminal.input('\x0e');
+    terminal.clearOutput();
+    pending.resolve(chatRecord('A'));
+    await terminal.flush();
+    assert.equal(terminal.output().includes('CHAT-A'), false);
+    await send(terminal, 'New draft prompt');
+  } finally { terminal.close(); }
+});
+
+it('isolates current attachments and restores saved attachments when switching chats', async () => {
+  const { client, requests, saved } = mockClient();
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, '/attach /tmp/private.txt');
+    await terminal.input('\t');
+    await terminal.input('\x1b[B');
+    await terminal.input('\r');
+    await send(terminal, 'No private file');
+    assert.equal(requests[0]?.files, undefined);
+    saved.get('A')!.chat.files = [{ type: 'collection', id: 'saved-kb' }];
+    await terminal.input('\t');
+    await terminal.input('\r');
+    await send(terminal, 'Use saved knowledge');
+    assert.deepEqual(requests[1]?.files, [{ type: 'collection', id: 'saved-kb' }]);
+  } finally { terminal.close(); }
+});
+
+it('uses the attachment snapshot captured when a prompt was queued', async () => {
+  const first = Promise.withResolvers<void>();
+  const requests: ChatCompletionRequest[] = [];
+  const { client } = mockClient({
+    runPersistedChatCompletion: async (payload) => {
+      requests.push(payload);
+      if (requests.length === 1) await first.promise;
+      return { mode: 'sse' };
+    },
+  });
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, 'First');
+    await send(terminal, 'Queued without attachments');
+    await send(terminal, '/attach /tmp/later.txt');
+    first.resolve();
+    await terminal.flush();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1]?.files, undefined);
+  } finally { terminal.close(); }
+});
+
+it('preserves queued messages and the typed draft when generation is cancelled', async () => {
+  const first = Promise.withResolvers<void>();
+  const requests: ChatCompletionRequest[] = [];
+  const { client } = mockClient({
+    runPersistedChatCompletion: async (payload) => {
+      requests.push(payload);
+      if (requests.length === 1) await first.promise;
+      return { mode: 'sse' };
+    },
+  });
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, 'First');
+    await send(terminal, 'Queued prompt');
+    await terminal.input('Typed draft');
+    await terminal.input('\x03');
+    assert.ok(terminal.output().includes('Typed draft'));
+    assert.ok(terminal.output().includes('Queued prompt'));
+    await terminal.input('\x15');
+    await terminal.input('\r');
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1]?.messages.some((message) => message.content === 'Queued prompt'));
+  } finally { first.resolve(); await terminal.flush(); terminal.close(); }
+});
+
+it('persists system prompt and parameter edits without sending a message', async () => {
+  const { client, saved } = mockClient();
+  const terminal = await renderApp(client, 'A');
+  try {
+    await send(terminal, '/system Saved system prompt');
+    await send(terminal, '/params');
+    await terminal.input('\x15');
+    await terminal.input('0.7');
+    await terminal.input('\r');
+    await terminal.flush();
+    assert.equal(saved.get('A')?.chat.system, 'Saved system prompt');
+    assert.equal(saved.get('A')?.chat.params?.temperature, 0.7);
+  } finally { terminal.close(); }
+});
+
+it('reports export errors without an unhandled rejection', async () => {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'owcli-export-'));
+  const { client } = mockClient();
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, `/export ${path.join(temporary, 'missing', 'chat.md')}`);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await terminal.flush();
+    assert.ok(terminal.output().includes('ENOENT'));
+  } finally { terminal.close(); await fs.rm(temporary, { recursive: true, force: true }); }
+});
+
+it('preserves settings edited during an SSE response through its final save', async () => {
+  const finished = Promise.withResolvers<void>();
+  let callbacks: Parameters<OpenWebUIClient['runPersistedChatCompletion']>[1];
+  const { client, saved } = mockClient({
+    runPersistedChatCompletion: async (_payload, nextCallbacks) => {
+      callbacks = nextCallbacks;
+      await finished.promise;
+      return { mode: 'sse' };
+    },
+  });
+  saved.get('A')!.chat.system = 'Old system';
+  const terminal = await renderApp(client, 'A');
+  try {
+    await send(terminal, 'Generate');
+    await send(terminal, '/system New system');
+    callbacks!.onStreamEvent?.({ type: 'delta', content: 'Answer' });
+    await terminal.flush();
+    finished.resolve();
+    await terminal.flush();
+    assert.equal(saved.get('A')?.chat.system, 'New system');
+  } finally { finished.resolve(); await terminal.flush(); terminal.close(); }
+});
+
+it('closes an obsolete tool interaction after its socket fails', async () => {
+  let interaction: Promise<unknown> | undefined;
+  let response: unknown;
+  const { client } = mockClient({
+    runTemporaryChatCompletion: async (_payload, callbacks) => {
+      interaction = callbacks!.onToolCall!({ id: 'call', name: 'write_file', kind: 'approval', arguments: {}, signal: callbacks?.signal });
+      void interaction.then((value) => { response = value; });
+      throw new Error('Socket disconnected');
+    },
+  });
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, '/temp');
+    await send(terminal, 'Generate');
+    await terminal.flush();
+    assert.ok(interaction);
+    assert.deepEqual(response, { action: 'reject' });
+    terminal.clearOutput();
+    await terminal.input('Another prompt');
+    assert.equal(terminal.output().includes('Approve write_file?'), false);
+  } finally { terminal.close(); }
+});
+
+it('ignores rename completion after the user has switched to a new draft', async () => {
+  const renamed = Promise.withResolvers<ChatResponse>();
+  const { client } = mockClient({ updateChat: () => renamed.promise });
+  const terminal = await renderApp(client, 'A');
+  try {
+    await terminal.input('\t');
+    await terminal.input('\x1b[B');
+    await terminal.input('r');
+    await terminal.input('\x15');
+    await terminal.input('Renamed-A');
+    await terminal.input('\r');
+    await terminal.input('\x0e');
+    terminal.clearOutput();
+    renamed.resolve(chatRecord('A'));
+    await terminal.flush();
+    assert.equal(terminal.output().includes('Renamed-A'), false);
+  } finally { terminal.close(); }
+});
+
+it('refuses to delete the active chat while it contains queued messages', async () => {
+  const first = Promise.withResolvers<void>();
+  let deletes = 0;
+  const { client } = mockClient({
+    runPersistedChatCompletion: async () => { await first.promise; return { mode: 'sse' }; },
+    deleteChat: async () => { deletes += 1; return true; },
+  });
+  const terminal = await renderApp(client, 'A');
+  try {
+    await send(terminal, 'First');
+    await send(terminal, 'Queued prompt');
+    await terminal.input('\t');
+    await terminal.input('\x1b[B');
+    await terminal.input('d');
+    await terminal.input('y');
+    assert.equal(deletes, 0);
+    assert.ok(terminal.output().includes('Queued prompt'));
+  } finally { first.resolve(); await terminal.flush(); terminal.close(); }
+});
+
+it('does not overwrite a chat title edited while SSE generation is active', async () => {
+  const finished = Promise.withResolvers<void>();
+  let callbacks: Parameters<OpenWebUIClient['runPersistedChatCompletion']>[1];
+  const { client, saved } = mockClient({
+    runPersistedChatCompletion: async (_payload, nextCallbacks) => {
+      callbacks = nextCallbacks;
+      await finished.promise;
+      return { mode: 'sse' };
+    },
+  });
+  const terminal = await renderApp(client, 'A');
+  try {
+    await send(terminal, 'Generate');
+    await terminal.input('\t');
+    await terminal.input('\x1b[B');
+    await terminal.input('r');
+    await terminal.input('\x15');
+    await terminal.input('Renamed during stream');
+    await terminal.input('\r');
+    callbacks!.onStreamEvent?.({ type: 'delta', content: 'Answer' });
+    await terminal.flush();
+    finished.resolve();
+    await terminal.flush();
+    assert.equal(saved.get('A')?.chat.title, 'Renamed during stream');
+  } finally { finished.resolve(); await terminal.flush(); terminal.close(); }
+});

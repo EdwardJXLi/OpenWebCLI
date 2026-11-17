@@ -31,12 +31,15 @@ import type {
   ChatFeatures,
   ChatObject,
   ChatParams,
+  ChatMessageNode,
   ChatTitleIdResponse,
   FolderItem,
   OpenWebUIModel,
   ServerConfig,
   SessionUser,
   ToolItem,
+  ToolInteractionRequest,
+  ToolInteractionResponse,
   UserSettings,
 } from '../api/types.js';
 import { openExternalUrl } from '../cli/oidc.js';
@@ -64,6 +67,7 @@ import { MemoriesModal } from './components/modals/MemoriesModal.js';
 import { ModelModal } from './components/modals/ModelModal.js';
 import { PromptsModal } from './components/modals/PromptsModal.js';
 import { RagModal } from './components/modals/RagModal.js';
+import { ToolInteractionModal } from './components/modals/ToolInteractionModal.js';
 import {
   clipboardEmitter,
   copyActiveTextSelection,
@@ -84,7 +88,8 @@ export type ActiveModal =
   | { kind: 'memories' }
   | { kind: 'features' }
   | { kind: 'meta'; targetChatId?: string; tab?: 'tags' | 'folder' }
-  | { kind: 'auth' };
+  | { kind: 'auth' }
+  | { kind: 'tool'; request: ToolInteractionRequest };
 
 export interface AppProps {
   client: OpenWebUIClient;
@@ -96,11 +101,11 @@ export interface AppProps {
 }
 
 const DEFAULT_TOOLTIP =
-  'Ctrl+K: commands  Ctrl+M: models  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
+  'Ctrl+K: commands  Ctrl+P: models  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
 const TEMP_TOOLTIP =
-  'Ctrl+T / /temp: exit temp  Ctrl+K: commands  Ctrl+M: models  Ctrl+B: sidebar';
+  'Ctrl+T / /temp: exit temp  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
 const TEMP_ENFORCED_TOOLTIP =
-  'Temporary chat enforced  Ctrl+K: commands  Ctrl+M: models  Ctrl+B: sidebar';
+  'Temporary chat enforced  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
 const STREAMING_TOOLTIP =
   'Ctrl+C / Esc: cancel generation  Enter: queue message';
 const NOTICE_TIMEOUT_MS = 4000;
@@ -108,7 +113,7 @@ const NOTICE_TIMEOUT_MS = 4000;
 const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'new_chat', label: 'New Chat', shortcut: 'Ctrl+N' },
   { id: 'toggle_temp', label: 'Toggle Temporary Chat', shortcut: 'Ctrl+T' },
-  { id: 'models', label: 'Select Model', shortcut: 'Ctrl+M' },
+  { id: 'models', label: 'Select Model', shortcut: 'Ctrl+P' },
   { id: 'system', label: 'Edit System Prompt', shortcut: '/system' },
   { id: 'params', label: 'Edit Model Parameters', shortcut: '/params' },
   { id: 'rag', label: 'Attach Files & Knowledge Bases (RAG)', shortcut: '/knowledge' },
@@ -122,6 +127,13 @@ const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'logout', label: 'Sign Out and Remove Active Profile', shortcut: '/logout' },
   { id: 'quit', label: 'Quit owcli', shortcut: '/quit' },
 ];
+
+type ChatSettings = { system: string; params: ChatParams; models: string[] };
+
+function getChatAttachments(chat: ChatObject): ChatAttachment[] {
+  const attachments = [...(chat.files ?? []), ...getActiveBranch(chat).flatMap((message) => message.files ?? [])];
+  return Array.from(new Map(attachments.map((attachment) => [`${attachment.type}:${attachment.id}`, attachment])).values());
+}
 
 export function App({
   client,
@@ -140,6 +152,9 @@ export function App({
   const [sidebarFilter, setSidebarFilter] = useState<SidebarFilter>('all');
   const [sidebarSearch, setSidebarSearch] = useState('');
 
+  const [isReady, setIsReady] = useState(false);
+  const [initializationError, setInitializationError] = useState<string | null>(null);
+  const [isLoadingChat, setIsLoadingChat] = useState(false);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null);
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
@@ -164,7 +179,7 @@ export function App({
   const [folders, setFolders] = useState<FolderItem[]>([]);
   const [folderChats, setFolderChats] = useState<Record<string, ChatTitleIdResponse[]>>({});
 
-  const [activeChatId, setActiveChatId] = useState<string | undefined>(initialChatId);
+  const [activeChatId, setActiveChatId] = useState<string | undefined>(undefined);
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [isTemporary, setIsTemporary] = useState<boolean>(
     Boolean(initialTemporary && !initialChatId),
@@ -193,6 +208,15 @@ export function App({
   const abortRef = useRef<AbortController | null>(null);
   const noticeTimerRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const draftSeqRef = useRef(0);
+  const chatSessionRef = useRef(0);
+  const deletingChatIdsRef = useRef(new Set<string>());
+  const chatLoadingRef = useRef(false);
+  const readyRef = useRef(false);
+  const sidebarRequestRef = useRef(0);
+  const refreshSidebarRef = useRef<() => Promise<void>>(async () => {});
+  const renamedTitleRef = useRef<{ chatId: string; title: string } | null>(null);
+  const settingsSaveRef = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingToolRef = useRef<((response: ToolInteractionResponse) => void) | null>(null);
   const streamingRef = useRef(false);
   const generationRunIdRef = useRef(0);
   const shouldDrainQueueRef = useRef(false);
@@ -206,6 +230,8 @@ export function App({
   chatObjRef.current = chatObj;
   const composerValueRef = useRef(composerValue);
   composerValueRef.current = composerValue;
+  const currentSettingsRef = useRef<ChatSettings>({ system: systemPrompt, params: chatParams, models: selectedModelId ? [selectedModelId] : [] });
+  currentSettingsRef.current = { system: systemPrompt, params: chatParams, models: selectedModelId ? [selectedModelId] : [] };
 
   const enqueueMessage = useCallback((item: QueuedMessage) => {
     const next = [...queuedMessagesRef.current, item];
@@ -263,6 +289,45 @@ export function App({
       clipboardEmitter.removeListener('copy', onCopy);
     };
   }, [flashNotice]);
+
+  const runAction = useCallback((action: () => Promise<unknown>) => {
+    void action().catch((error: unknown) => {
+      flashNotice(error instanceof Error ? error.message : 'Action failed');
+    });
+  }, [flashNotice]);
+
+  const updateChatSettings = useCallback((patch: Partial<ChatSettings>) => {
+    currentSettingsRef.current = { ...currentSettingsRef.current, ...patch };
+    setChatObj((prev) => ({ ...prev, ...patch }));
+    const chatId = activeChatIdRef.current;
+    if (!chatId || isTemporaryRef.current) return;
+    const save = settingsSaveRef.current.catch(() => {}).then(() => client.updateChat(chatId, patch));
+    settingsSaveRef.current = save.catch(() => {});
+    runAction(() => save);
+  }, [client, runAction]);
+
+  const finishToolInteraction = useCallback((response: ToolInteractionResponse) => {
+    pendingToolRef.current?.(response);
+  }, []);
+
+  const requestToolInteraction = useCallback((request: ToolInteractionRequest): Promise<ToolInteractionResponse> => {
+    return new Promise((resolve) => {
+      const finish = (response: ToolInteractionResponse) => {
+        request.signal?.removeEventListener('abort', cancel);
+        if (pendingToolRef.current === finish) {
+          pendingToolRef.current = null;
+          setModal((current) => current?.kind === 'tool' ? null : current);
+        }
+        resolve(response);
+      };
+      const cancel = () => finish({ action: 'reject' });
+      pendingToolRef.current?.({ action: 'reject' });
+      pendingToolRef.current = finish;
+      request.signal?.addEventListener('abort', cancel, { once: true });
+      if (request.signal?.aborted) cancel();
+      else setModal({ kind: 'tool', request });
+    });
+  }, []);
 
   const refreshModels = useCallback(async () => {
     try {
@@ -326,31 +391,30 @@ export function App({
   );
 
   const refreshSidebar = useCallback(async () => {
+    const requestId = ++sidebarRequestRef.current;
+    const isCurrent = () => sidebarRequestRef.current === requestId;
     try {
       if (sidebarSearch.trim()) {
         const results = await client.searchChats(sidebarSearch.trim());
-        setRootChats(results);
+        if (isCurrent()) setRootChats(results);
         return;
       }
-
       if (sidebarFilter === 'archived') {
         const archived = await client.listArchivedChats(1);
-        setArchivedChats(archived);
+        if (isCurrent()) setArchivedChats(archived);
         return;
       }
-
       if (sidebarFilter === 'pinned') {
         const pinned = await client.listPinnedChats();
-        setPinnedChats(pinned);
+        if (isCurrent()) setPinnedChats(pinned);
         return;
       }
-
       const [chatsRes, pinnedRes, folderList] = await Promise.all([
         client.listChats(undefined, { includeFolders: false, includePinned: false }),
-        client.listPinnedChats().catch(() => [] as ChatTitleIdResponse[]),
-        client.listFolders().catch(() => [] as FolderItem[]),
+        client.listPinnedChats(),
+        client.listFolders(),
       ]);
-
+      if (!isCurrent()) return;
       setRootChats(chatsRes);
       setPinnedChats(pinnedRes);
       setFolders((prev) => {
@@ -360,39 +424,21 @@ export function App({
           return existing?.data && !f.data ? { ...f, data: existing.data } : f;
         });
       });
-
-      if (folderList.length > 0) {
-        const [entries, detailedFolders] = await Promise.all([
-          Promise.all(
-            folderList.map(async (f) => {
-              try {
-                const items = await client.listAllFolderChats(f.id);
-                return [f.id, items] as const;
-              } catch {
-                return [f.id, [] as ChatTitleIdResponse[]] as const;
-              }
-            }),
-          ),
-          Promise.all(
-            folderList.map(async (f) => {
-              try {
-                const detail = await client.getFolder(f.id);
-                return { ...f, ...detail };
-              } catch {
-                return f;
-              }
-            }),
-          ),
-        ]);
-        setFolderChats(Object.fromEntries(entries));
-        setFolders(detailedFolders);
-      } else {
-        setFolderChats({});
+      const expanded = folderList.filter((folder) => folder.is_expanded);
+      const entries = await Promise.all(expanded.map(async (folder) =>
+        [folder.id, await client.listAllFolderChats(folder.id)] as const,
+      ));
+      if (isCurrent()) {
+        setFolderChats((prev) => ({
+          ...Object.fromEntries(Object.entries(prev).filter(([id]) => folderList.some((f) => f.id === id))),
+          ...Object.fromEntries(entries),
+        }));
       }
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : 'Failed to load chats');
+      if (isCurrent()) flashNotice(err instanceof Error ? err.message : 'Failed to load chats');
     }
   }, [client, sidebarFilter, sidebarSearch, flashNotice]);
+  refreshSidebarRef.current = refreshSidebar;
 
   const applyDefaultsForModel = useCallback(
     (
@@ -421,15 +467,25 @@ export function App({
 
   useEffect(() => {
     const mountSeq = draftSeqRef.current;
+    let cancelled = false;
+    let connected = false;
+    readyRef.current = false;
+    setIsReady(false);
+    setInitializationError(null);
     void (async () => {
       try {
         const [sessionUser, modelList, settings, cfg, toolList] = await Promise.all([
           client.getSessionUser(),
           client.listModels(),
-          client.getUserSettings().catch(() => null),
+          client.getUserSettings(),
           client.getConfig().catch(() => null),
           client.listTools().catch(() => null),
         ]);
+        if (cancelled) return;
+        connected = true;
+        const tempDefault = isTemporaryChatAllowed(sessionUser) &&
+          (isTemporaryChatEnforced(sessionUser) || Boolean(initialTemporary || settings?.ui?.temporaryChatByDefault));
+        setIsTemporary(tempDefault);
         setUser(sessionUser);
         setModels(modelList);
         setUserSettings(settings);
@@ -444,21 +500,25 @@ export function App({
           fallbackModelId: connection.defaultModel,
         });
 
+        setSelectedModelId(effectiveModelId);
         if (!systemPrompt && settings?.ui?.system) {
           setSystemPrompt(settings.ui.system);
         }
 
         if (initialChatId) {
-          setIsTemporary(false);
-          temporaryChatIdRef.current = undefined;
           const loaded = await client.getChat(initialChatId);
-          void client.markChatRead(loaded.id);
+          if (cancelled) return;
+          void client.markChatRead(loaded.id).catch(() => {});
           const normalized = normalizeChatObject(loaded.chat);
           const chatFolder =
             !normalized.models?.[0] && loaded.folder_id
               ? await client.getFolder(loaded.folder_id).catch(() => null)
               : null;
+          if (cancelled) return;
+          setIsTemporary(false);
+          temporaryChatIdRef.current = undefined;
           setActiveChatId(loaded.id);
+          setAttachments(getChatAttachments(normalized));
           setActiveFolderId(loaded.folder_id ?? null);
           setChatObj(normalized);
           if (normalized.models?.[0]) {
@@ -476,9 +536,7 @@ export function App({
           if (effectiveModelId) {
             setSelectedModelId(effectiveModelId);
           }
-          if (normalized.system !== undefined) {
-            setSystemPrompt(normalized.system);
-          }
+          setSystemPrompt(normalized.system ?? settings?.ui?.system ?? connection.defaultSystemPrompt ?? '');
           if (normalized.params) {
             setChatParams(normalized.params);
           }
@@ -513,18 +571,31 @@ export function App({
           toolList,
         );
       } catch (err) {
+        if (cancelled) return;
+        setInitializationError(err instanceof Error ? err.message : 'Failed to connect');
         if (err instanceof ApiError && err.status === 401 && onSwitchAccount) {
           onSwitchAccount('Session expired or unauthorized. Please sign in again.');
           return;
         }
         flashNotice(err instanceof Error ? err.message : 'Failed to connect to OpenWebUI');
+      } finally {
+        if (!cancelled) {
+          readyRef.current = connected;
+          setIsReady(connected);
+        }
       }
     })();
+    return () => { cancelled = true; };
   }, [client, initialChatId]);
 
   useEffect(() => {
-    void refreshSidebar();
-  }, [refreshSidebar]);
+    sidebarRequestRef.current += 1;
+    const timer = setTimeout(() => void refreshSidebar(), sidebarSearch.trim() ? 200 : 0);
+    return () => {
+      clearTimeout(timer);
+      sidebarRequestRef.current += 1;
+    };
+  }, [refreshSidebar, sidebarSearch]);
 
   const abortActiveGeneration = useCallback(() => {
     generationRunIdRef.current += 1;
@@ -541,13 +612,44 @@ export function App({
     clearQueue();
   }, [client, clearQueue]);
 
+  useEffect(() => () => {
+    chatSessionRef.current += 1;
+    draftSeqRef.current += 1;
+    sidebarRequestRef.current += 1;
+    generationRunIdRef.current += 1;
+    abortRef.current?.abort();
+    const chatId = activeChatIdRef.current ?? temporaryChatIdRef.current;
+    if (streamingRef.current && chatId) void client.stopChatTasks(chatId).catch(() => {});
+  }, [client]);
+
+  const canNavigate = useCallback(() => {
+    if (!readyRef.current) {
+      flashNotice('Wait for the connection to finish.');
+      return false;
+    }
+    if (queuedMessagesRef.current.length > 0) {
+      flashNotice('Send queued messages or press Ctrl+X to clear them before switching chats.');
+      return false;
+    }
+    return true;
+  }, [flashNotice]);
+
   const loadChat = useCallback(
     async (chatId: string) => {
+      if (!canNavigate()) return;
+      if (deletingChatIdsRef.current.has(chatId)) {
+        flashNotice('Wait for this chat to finish deleting.');
+        return;
+      }
       abortActiveGeneration();
       draftSeqRef.current += 1;
+      const session = ++chatSessionRef.current;
+      chatLoadingRef.current = true;
+      setIsLoadingChat(true);
       try {
         const res = await client.getChat(chatId);
-        void client.markChatRead(res.id);
+        if (session !== chatSessionRef.current) return;
+        void client.markChatRead(res.id).catch(() => {});
         const normalized = normalizeChatObject(res.chat);
         const folderIdFromSidebar = Object.entries(folderChats).find(([, items]) =>
           items.some((item) => item.id === chatId),
@@ -561,7 +663,12 @@ export function App({
             .getFolder(resolvedFolderId)
             .catch(() => folderForChat);
         }
+        if (session !== chatSessionRef.current) return;
+        renamedTitleRef.current = null;
         setActiveChatId(res.id);
+        setAttachments(getChatAttachments(normalized));
+        setComposerValue('');
+        setSlashCompletion(null);
         setActiveFolderId(resolvedFolderId);
         setIsTemporary(false);
         temporaryChatIdRef.current = undefined;
@@ -592,7 +699,12 @@ export function App({
         );
         setFocus('composer');
       } catch (err) {
-        flashNotice(err instanceof Error ? err.message : 'Failed to load chat');
+        if (session === chatSessionRef.current) flashNotice(err instanceof Error ? err.message : 'Failed to load chat');
+      } finally {
+        if (session === chatSessionRef.current) {
+          chatLoadingRef.current = false;
+          setIsLoadingChat(false);
+        }
       }
     },
     [
@@ -609,12 +721,20 @@ export function App({
       tools,
       applyDefaultsForModel,
       abortActiveGeneration,
+      canNavigate,
     ],
   );
 
   const startNewChat = useCallback(
     (folderId?: string, explicitTemporary?: boolean) => {
+      if (!canNavigate()) return;
       abortActiveGeneration();
+      chatSessionRef.current += 1;
+      renamedTitleRef.current = null;
+      chatLoadingRef.current = false;
+      setIsLoadingChat(false);
+      setComposerValue('');
+      setSlashCompletion(null);
       const reqSeq = ++draftSeqRef.current;
       const tempAllowed = isTemporaryChatAllowed(user);
       const tempEnforced = isTemporaryChatEnforced(user);
@@ -727,10 +847,12 @@ export function App({
       applyDefaultsForModel,
       flashNotice,
       abortActiveGeneration,
+      canNavigate,
     ],
   );
 
   const toggleTemporaryChat = useCallback(() => {
+    if (!canNavigate() || chatLoadingRef.current) return;
     if (!isTemporaryChatAllowed(user)) {
       flashNotice('Temporary chats are disabled by server permissions.');
       return;
@@ -759,7 +881,7 @@ export function App({
       return;
     }
     startNewChat(undefined, nextTemporary);
-  }, [user, flashNotice, startNewChat]);
+  }, [user, flashNotice, startNewChat, canNavigate]);
 
   const stopGeneration = useCallback(() => {
     generationRunIdRef.current += 1;
@@ -779,19 +901,11 @@ export function App({
       }
       return updateMessageNode(prev, currentId, { done: true });
     });
-    const pending = queuedMessagesRef.current;
-    if (pending.length > 0) {
-      clearQueue();
-      if (composerValueRef.current.trim().length === 0) {
-        setComposerValue(pending.map((item) => item.text).join(' '));
-        flashNotice('Generation cancelled; restored queued message to input');
-      } else {
-        flashNotice(`Generation cancelled (cleared ${pending.length} queued)`);
-      }
-    } else {
-      flashNotice('Generation cancelled');
-    }
-  }, [client, clearQueue, flashNotice]);
+    const count = queuedMessagesRef.current.length;
+    flashNotice(count > 0
+      ? `Generation cancelled; ${count} queued. Enter to resume, Ctrl+X to clear.`
+      : 'Generation cancelled');
+  }, [client, flashNotice]);
 
   const exportActiveChat = useCallback(
     async (targetPath?: string) => {
@@ -840,9 +954,24 @@ export function App({
       let persistedChatId = existingChatId;
       const runTemporary = !persistedChatId && isTemporaryRef.current;
       let hadStreamError = false;
-      const effectiveAttachments = msgAttachments ?? attachments;
+      const parentId = nextChat.history.messages[assistantMessageId]?.parentId;
+      const effectiveAttachments = msgAttachments ??
+        (parentId ? nextChat.history.messages[parentId]?.files : undefined) ?? attachments;
+
+      const applyWorkingChat = (incoming: ChatObject) => {
+        const renamed = renamedTitleRef.current;
+        workingChat = { ...incoming, ...currentSettingsRef.current,
+          ...(renamed && renamed.chatId === persistedChatId ? { title: renamed.title } : {}),
+        };
+        setChatObj(workingChat);
+      };
+      const updateWorkingMessage = (patch: Partial<ChatMessageNode>) => {
+        applyWorkingChat(updateMessageNode(workingChat, assistantMessageId, patch));
+      };
 
       try {
+        await settingsSaveRef.current;
+        if (generationRunIdRef.current !== runId) return;
         if (!persistedChatId && !runTemporary) {
           const created = await client.createChat(workingChat, {
             folder_id: activeFolderId,
@@ -853,6 +982,7 @@ export function App({
           if (activeFolderId && created.folder_id !== activeFolderId) {
             await client.moveChatToFolder(created.id, activeFolderId).catch(() => {});
           }
+          if (generationRunIdRef.current !== runId) return;
           persistedChatId = created.id;
           workingChat = { ...workingChat, id: created.id };
           activeChatIdRef.current = created.id;
@@ -867,7 +997,7 @@ export function App({
         const branch = getActiveBranch(workingChat);
         const completionMessages = toCompletionMessages(
           branch,
-          systemPrompt || workingChat.system,
+          systemPrompt,
         );
 
         const modelMeta = models.find((m) => m.id === modelId);
@@ -897,36 +1027,31 @@ export function App({
           }
           if (evt.type === 'delta') {
             content += evt.content;
-            workingChat = updateMessageNode(workingChat, assistantMessageId, { content });
-            setChatObj(workingChat);
+            updateWorkingMessage({ content });
           } else if (evt.type === 'reasoning') {
             reasoning += evt.content;
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+            updateWorkingMessage({
               reasoning_content: reasoning,
             });
-            setChatObj(workingChat);
           } else if (evt.type === 'sources') {
             sources = evt.sources;
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+            updateWorkingMessage({
               sources: evt.sources,
             });
-            setChatObj(workingChat);
           } else if (evt.type === 'status') {
             const existingNode = workingChat.history.messages[assistantMessageId];
             const history = [...(existingNode?.statusHistory ?? []), evt.status];
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+            updateWorkingMessage({
               statusHistory: history,
             });
-            setChatObj(workingChat);
           } else if (evt.type === 'usage') {
             usage = evt.usage as Record<string, number>;
           } else if (evt.type === 'error') {
             hadStreamError = true;
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+            updateWorkingMessage({
               error: { content: evt.message },
               done: true,
             });
-            setChatObj(workingChat);
             flashNotice(evt.message);
           }
         };
@@ -960,14 +1085,14 @@ export function App({
                 if (generationRunIdRef.current !== runId) {
                   return;
                 }
-                workingChat = updateMessageNode(workingChat, assistantMessageId, nodePatch);
-                setChatObj(workingChat);
+                updateWorkingMessage(nodePatch);
                 if (nodePatch.error && typeof nodePatch.error === 'object') {
                   hadStreamError = true;
                   flashNotice(nodePatch.error.content);
                 }
               },
               onStreamEvent: handleSseEvent,
+              onToolCall: requestToolInteraction,
             },
           );
 
@@ -980,23 +1105,21 @@ export function App({
           }
 
           if (result.mode === 'socket') {
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+            updateWorkingMessage({
               ...result.node,
               done: true,
             });
             if (result.node.error) {
               hadStreamError = true;
             }
-            setChatObj(workingChat);
           } else {
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+            updateWorkingMessage({
               content,
               reasoning_content: reasoning || undefined,
               sources: sources as never,
               usage,
               done: true,
             });
-            setChatObj(workingChat);
           }
         } else {
           const result = await client.runPersistedChatCompletion(
@@ -1024,9 +1147,10 @@ export function App({
                 if (generationRunIdRef.current !== runId) {
                   return;
                 }
-                setChatObj(normalizeChatObject(updated.chat));
+                applyWorkingChat(normalizeChatObject(updated.chat));
               },
               onStreamEvent: handleSseEvent,
+              onToolCall: requestToolInteraction,
             },
           );
 
@@ -1039,20 +1163,22 @@ export function App({
             if (normalized.history.messages[assistantMessageId]?.error) {
               hadStreamError = true;
             }
-            setChatObj(normalized);
-            void refreshSidebar();
+            applyWorkingChat(normalized);
+            void refreshSidebarRef.current();
           } else {
-            workingChat = updateMessageNode(workingChat, assistantMessageId, {
+            updateWorkingMessage({
               content,
               reasoning_content: reasoning || undefined,
               sources: sources as never,
               usage,
               done: true,
             });
-            setChatObj(workingChat);
             if (persistedChatId) {
+              await settingsSaveRef.current;
+              if (generationRunIdRef.current !== runId) return;
+              applyWorkingChat(workingChat);
               await client.updateChat(persistedChatId, workingChat);
-              void refreshSidebar();
+              void refreshSidebarRef.current();
             }
           }
         }
@@ -1061,19 +1187,15 @@ export function App({
           shouldDrainQueueRef.current = true;
         } else if (hadStreamError && generationRunIdRef.current === runId) {
           shouldDrainQueueRef.current = false;
-          const pending = queuedMessagesRef.current;
-          if (pending.length > 0) {
-            clearQueue();
-            if (composerValueRef.current.trim().length === 0) {
-              setComposerValue(pending.map((item) => item.text).join(' '));
-            }
-          }
         }
       } catch (err) {
         if (generationRunIdRef.current !== runId) {
           return;
         }
         if ((err as Error).name !== 'AbortError') {
+          controller.abort();
+          const stopId = persistedChatId ?? temporaryChatIdRef.current;
+          if (stopId) void client.stopChatTasks(stopId).catch(() => {});
           shouldDrainQueueRef.current = false;
           const message =
             err instanceof ApiError
@@ -1081,25 +1203,18 @@ export function App({
               : err instanceof Error
                 ? err.message
                 : 'Completion failed';
-          workingChat = updateMessageNode(workingChat, assistantMessageId, {
+          updateWorkingMessage({
             error: { content: message },
             done: true,
           });
-          setChatObj(workingChat);
-          const pending = queuedMessagesRef.current;
-          if (pending.length > 0) {
-            clearQueue();
-            if (composerValueRef.current.trim().length === 0) {
-              setComposerValue(pending.map((item) => item.text).join(' '));
-            }
-          }
           flashNotice(message);
         }
       } finally {
         if (!runTemporary && persistedChatId && activeChatIdRef.current === persistedChatId) {
-          void client.markChatRead(persistedChatId);
+          void client.markChatRead(persistedChatId).catch(() => {});
         }
         if (generationRunIdRef.current === runId) {
+          pendingToolRef.current?.({ action: 'reject' });
           abortRef.current = null;
           streamingRef.current = false;
           setIsStreaming(false);
@@ -1122,8 +1237,7 @@ export function App({
       selectedFilterIds,
       selectedSkillIds,
       flashNotice,
-      refreshSidebar,
-      clearQueue,
+      requestToolInteraction,
     ],
   );
 
@@ -1165,13 +1279,13 @@ export function App({
           setModal({ kind: 'auth' });
           break;
         case 'logout':
-          void handleLogout();
+          runAction(handleLogout);
           break;
         case 'toggle_sidebar':
           setSidebarVisible((v) => !v);
           break;
         case 'export':
-          void exportActiveChat();
+          runAction(() => exportActiveChat());
           break;
         case 'quit':
           abortActiveGeneration();
@@ -1179,7 +1293,7 @@ export function App({
           break;
       }
     },
-    [startNewChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout],
+    [startNewChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout, runAction],
   );
 
   const resolveActiveModelId = useCallback((): string | undefined => {
@@ -1212,6 +1326,10 @@ export function App({
         flashNotice('No model selected or available. Press Ctrl+P to pick or refresh models.');
         return;
       }
+      if (!readyRef.current || chatLoadingRef.current) {
+        flashNotice('Wait for the chat to finish loading.');
+        return;
+      }
       draftSeqRef.current += 1;
 
       const modelMeta = models.find((m) => m.id === modelId);
@@ -1219,7 +1337,7 @@ export function App({
       const baseChat = isFirstTurn
         ? { ...chatObj, title: text.slice(0, 60), system: systemPrompt || undefined }
         : chatObj;
-      const filesForMsg = msgAttachments ?? (attachments.length > 0 ? attachments : undefined);
+      const filesForMsg = msgAttachments ?? attachments;
 
       const appended = appendUserAndAssistant(baseChat, text, modelId, {
         modelName: modelMeta?.name ?? modelId,
@@ -1264,6 +1382,14 @@ export function App({
     async (rawText: string) => {
       const text = rawText.trim();
       if (!text) {
+        if (!streamingRef.current && readyRef.current && !chatLoadingRef.current) {
+          const [next, ...rest] = queuedMessagesRef.current;
+          if (next) {
+            queuedMessagesRef.current = rest;
+            setQueuedMessages(rest);
+            await dispatchUserMessage(next.text, next.attachments);
+          }
+        }
         return;
       }
 
@@ -1288,16 +1414,14 @@ export function App({
             return;
           case '/help':
             flashNotice(
-              'Shortcuts: Ctrl+K palette | Ctrl+M models | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
+              'Shortcuts: Ctrl+K palette | Ctrl+P models | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
             );
             return;
           case '/model':
             if (arg) {
               draftSeqRef.current += 1;
               setSelectedModelId(arg);
-              setChatObj((prev) =>
-                getActiveBranch(prev).length === 0 ? { ...prev, models: [arg] } : prev,
-              );
+              updateChatSettings({ models: [arg] });
               applyDefaultsForModel(
                 arg,
                 models,
@@ -1307,7 +1431,7 @@ export function App({
                 tools,
               );
               if (!activeFolderId) {
-                void updateActiveProfileFields({ defaultModel: arg }).catch(() => {});
+                void updateActiveProfileFields({ defaultModel: arg }, { profile: connection.profileName }).catch(() => {});
               }
               flashNotice(`Model set to ${arg}`);
             } else {
@@ -1317,7 +1441,7 @@ export function App({
           case '/system':
             if (arg) {
               setSystemPrompt(arg);
-              setChatObj((prev) => ({ ...prev, system: arg }));
+              updateChatSettings({ system: arg });
               flashNotice('Updated system prompt');
             } else {
               setModal({ kind: 'model', tab: 'system' });
@@ -1327,14 +1451,20 @@ export function App({
             setModal({ kind: 'model', tab: 'params' });
             return;
           case '/attach':
+            if (!readyRef.current || chatLoadingRef.current) {
+              flashNotice('Wait for the chat to finish loading.');
+              return;
+            }
             if (!arg) {
               setModal({ kind: 'rag', tab: 'upload' });
               return;
             }
             try {
+              const session = chatSessionRef.current;
               flashNotice(`Uploading ${path.basename(arg)}...`);
               const uploaded = await client.uploadFile(arg);
               await client.waitForFileProcessed(uploaded.id);
+              if (session !== chatSessionRef.current) return;
               setAttachments((prev) => [
                 ...prev,
                 {
@@ -1386,6 +1516,10 @@ export function App({
         }
       }
 
+      if (!readyRef.current || chatLoadingRef.current) {
+        flashNotice(initializationError ?? 'Wait for the chat to finish loading.');
+        return;
+      }
       const modelId = resolveActiveModelId();
       if (!modelId) {
         flashNotice('No model selected or available. Press Ctrl+P to pick or refresh models.');
@@ -1395,18 +1529,24 @@ export function App({
       setSlashCompletion(null);
       setComposerValue('');
 
-      if (streamingRef.current) {
+      if (streamingRef.current || queuedMessagesRef.current.length > 0) {
         enqueueMessage({
           id: crypto.randomUUID(),
           text,
-          attachments: attachments.length > 0 ? [...attachments] : undefined,
+          attachments: [...attachments],
         });
+        if (!streamingRef.current) {
+          const [next, ...rest] = queuedMessagesRef.current;
+          queuedMessagesRef.current = rest;
+          setQueuedMessages(rest);
+          if (next) await dispatchUserMessage(next.text, next.attachments);
+        }
         return;
       }
 
       await dispatchUserMessage(
         text,
-        attachments.length > 0 ? [...attachments] : undefined,
+        [...attachments],
       );
     },
     [
@@ -1429,6 +1569,9 @@ export function App({
       enqueueMessage,
       attachments,
       dispatchUserMessage,
+      initializationError,
+      connection.profileName,
+      updateChatSettings,
     ],
   );
 
@@ -1440,7 +1583,8 @@ export function App({
         : undefined,
     [activeFolderId, folders],
   );
-  const displayNotice = ctrlCPending ? 'Press Ctrl+C again to exit' : notice;
+  const displayNotice = ctrlCPending ? 'Press Ctrl+C again to exit' : notice ??
+    (!isReady ? initializationError ?? 'Connecting...' : isLoadingChat ? 'Loading chat...' : null);
   const statusHeight = 3;
   // Keep the tooltip row reserved so notices do not shift the layout above it.
   const noticeHeight = 1;
@@ -1605,7 +1749,8 @@ export function App({
       switch (action) {
         case 'close_modal':
           clearCtrlCPending();
-          setModal(null);
+          if (modal?.kind === 'tool') finishToolInteraction({ action: 'reject' });
+          else setModal(null);
           break;
         case 'cancel_generation':
           clearCtrlCPending();
@@ -1734,6 +1879,15 @@ export function App({
           width={columns}
           height={modalContainerHeight}
         >
+          {modal.kind === 'tool' && (
+            <ToolInteractionModal
+              key={modal.request.id}
+              request={modal.request}
+              width={modalWidth}
+              height={modalHeight}
+              onRespond={finishToolInteraction}
+            />
+          )}
           {modal.kind === 'palette' && (
             <CommandPaletteModal
               commands={PALETTE_COMMANDS}
@@ -1759,9 +1913,7 @@ export function App({
               onSelectModel={(modelId) => {
                 draftSeqRef.current += 1;
                 setSelectedModelId(modelId);
-                setChatObj((prev) =>
-                  getActiveBranch(prev).length === 0 ? { ...prev, models: [modelId] } : prev,
-                );
+                updateChatSettings({ models: [modelId] });
                 applyDefaultsForModel(
                   modelId,
                   models,
@@ -1771,18 +1923,14 @@ export function App({
                   tools,
                 );
                 if (!activeFolderId) {
-                  void updateActiveProfileFields({ defaultModel: modelId }).catch(() => {});
+                  void updateActiveProfileFields({ defaultModel: modelId }, { profile: connection.profileName }).catch(() => {});
                 }
                 flashNotice(`Model set to ${modelId}`);
               }}
               onSaveSettings={(nextSys, nextParams) => {
                 setSystemPrompt(nextSys);
                 setChatParams(nextParams);
-                setChatObj((prev) => ({
-                  ...prev,
-                  system: nextSys || undefined,
-                  params: Object.keys(nextParams).length > 0 ? nextParams : undefined,
-                }));
+                updateChatSettings({ system: nextSys, params: nextParams });
                 flashNotice('Updated system prompt and parameters');
               }}
               onRefreshModels={refreshModels}
@@ -1863,25 +2011,16 @@ export function App({
                     : [...prev, toolId],
                 )
               }
-              onCycleFunctionCalling={() =>
-                setChatParams((prev) => {
-                  const current =
-                    prev.function_calling === 'native' ||
-                    prev.function_calling === 'legacy'
-                      ? prev.function_calling
-                      : undefined;
-                  const next =
-                    current === undefined
-                      ? 'native'
-                      : current === 'native'
-                        ? 'legacy'
-                        : undefined;
-                  const { function_calling: _current, ...rest } = prev;
-                  return next ? { ...rest, function_calling: next } : rest;
-                })
-              }
+              onCycleFunctionCalling={() => {
+                const current = chatParams.function_calling;
+                const next = current === 'native' ? 'legacy' : current === 'legacy' ? undefined : 'native';
+                const { function_calling: _current, ...rest } = chatParams;
+                const params: ChatParams = next ? { ...rest, function_calling: next } : rest;
+                setChatParams(params);
+                updateChatSettings({ params });
+              }}
               onRefreshTools={refreshTools}
-              onConnectTool={connectMcpTool}
+              onConnectTool={(tool) => runAction(() => connectMcpTool(tool))}
               onClose={() => setModal(null)}
             />
           )}
@@ -1905,7 +2044,7 @@ export function App({
                       : [...prev, createdFolder],
                   );
                 }
-                void refreshSidebar();
+                void refreshSidebarRef.current();
                 if (folderId === undefined) {
                   return;
                 }
@@ -1926,8 +2065,11 @@ export function App({
               height={modalHeight}
               originX={modalOriginX}
               originY={modalOriginY}
-              onOpenLogin={() => onSwitchAccount?.()}
-              onLogout={() => void handleLogout()}
+              onOpenLogin={() => {
+                abortActiveGeneration();
+                onSwitchAccount?.();
+              }}
+              onLogout={() => runAction(handleLogout)}
               onClose={() => setModal(null)}
             />
           )}
@@ -1976,7 +2118,7 @@ export function App({
                     .createFolder(name)
                     .then(() => {
                       flashNotice(`Created folder "${name}"`);
-                      return refreshSidebar();
+                      return refreshSidebarRef.current();
                     })
                     .catch((err: unknown) =>
                       flashNotice(err instanceof Error ? err.message : 'Create folder failed'),
@@ -1985,7 +2127,7 @@ export function App({
                 onRenameFolder={(folderId, name) => {
                   void client
                     .renameFolder(folderId, name)
-                    .then(() => refreshSidebar())
+                    .then(() => refreshSidebarRef.current())
                     .catch((err: unknown) =>
                       flashNotice(err instanceof Error ? err.message : 'Rename folder failed'),
                     );
@@ -1994,46 +2136,60 @@ export function App({
                   void client
                     .deleteFolder(folderId)
                     .then(() => {
-                      if (activeFolderId === folderId) {
-                        setActiveFolderId(null);
-                      }
-                      return refreshSidebar();
+                      setActiveFolderId((current) => current === folderId ? null : current);
+                      return refreshSidebarRef.current();
                     })
                     .catch((err: unknown) =>
                       flashNotice(err instanceof Error ? err.message : 'Delete folder failed'),
                     );
                 }}
                 onNewChat={startNewChat}
-                onRefresh={() => void refreshSidebar()}
-                onPinChat={(id) => void client.togglePinChat(id).then(() => refreshSidebar())}
+                onRefresh={() => void refreshSidebarRef.current()}
+                onPinChat={(id) => runAction(() => client.togglePinChat(id).then(() => refreshSidebarRef.current()))}
                 onArchiveChat={(id) =>
-                  void client.toggleArchiveChat(id).then(() => refreshSidebar())
+                  runAction(() => client.toggleArchiveChat(id).then(() => refreshSidebarRef.current()))
                 }
                 onForkChat={(id) =>
-                  void client.forkChat(id).then((forked) => {
-                    void refreshSidebar();
-                    void loadChat(forked.id);
-                  })
+                  runAction(() => client.forkChat(id).then(async (forked) => {
+                    await refreshSidebarRef.current();
+                    await loadChat(forked.id);
+                  }))
                 }
-                onDeleteChat={(id) =>
-                  void client.deleteChat(id).then(() => {
-                    if (id === activeChatId) {
-                      startNewChat();
+                onDeleteChat={(id) => {
+                  const active = id === activeChatIdRef.current;
+                  if (active && !canNavigate()) return;
+                  if (deletingChatIdsRef.current.has(id)) return;
+                  deletingChatIdsRef.current.add(id);
+                  const session = chatSessionRef.current;
+                  if (active) {
+                    abortActiveGeneration();
+                    chatLoadingRef.current = true;
+                    setIsLoadingChat(true);
+                  }
+                  runAction(async () => {
+                    try {
+                      await client.deleteChat(id);
+                      if (id === activeChatIdRef.current) startNewChat();
+                      await refreshSidebarRef.current();
+                    } finally {
+                      deletingChatIdsRef.current.delete(id);
+                      if (active && session === chatSessionRef.current) {
+                        chatLoadingRef.current = false;
+                        setIsLoadingChat(false);
+                      }
                     }
-                    void refreshSidebar();
-                  })
-                }
+                  });
+                }}
                 onRenameChat={(id, newTitle) => {
-                  void (async () => {
-                    const current = await client.getChat(id);
-                    const updated = normalizeChatObject({ ...current.chat, title: newTitle });
-                    await client.updateChat(id, updated);
-                    if (id === activeChatId) {
+                  runAction(async () => {
+                    await client.updateChat(id, { title: newTitle });
+                    if (id === activeChatIdRef.current) {
+                      renamedTitleRef.current = { chatId: id, title: newTitle };
                       setChatObj((prev) => ({ ...prev, title: newTitle }));
                       void client.markChatRead(id);
                     }
-                    void refreshSidebar();
-                  })();
+                    await refreshSidebarRef.current();
+                  });
                 }}
                 onMoveChatFolder={(chatId) => {
                   setModal({ kind: 'meta', targetChatId: chatId, tab: 'folder' });
@@ -2057,6 +2213,7 @@ export function App({
               width={chatWidth}
               height={bodyHeight}
               onEditUserMessage={(msgId, newContent) => {
+                if (streamingRef.current || chatLoadingRef.current || !readyRef.current) return;
                 const modelId = selectedModelId ?? models[0]?.id;
                 if (!modelId) return;
                 const edited = createEditedUserBranch(chatObj, msgId, newContent, modelId);
@@ -2069,6 +2226,7 @@ export function App({
                 );
               }}
               onRegenerateMessage={(assistantId) => {
+                if (streamingRef.current || chatLoadingRef.current || !readyRef.current) return;
                 const modelId = selectedModelId ?? models[0]?.id;
                 if (!modelId) return;
                 const regen = createRegenerateBranch(chatObj, assistantId, modelId);
@@ -2081,6 +2239,7 @@ export function App({
                 );
               }}
               onSwitchBranch={(msgId, dir) => {
+                if (streamingRef.current) return;
                 const switched = switchBranch(chatObj, msgId, dir);
                 setChatObj(switched);
                 if (activeChatId && !isTemporary) {
@@ -2111,7 +2270,7 @@ export function App({
           <Composer
             value={composerValue}
             onChange={handleComposerChange}
-            onSubmit={(val) => void handleSendMessage(val)}
+            onSubmit={(val) => runAction(() => handleSendMessage(val))}
             focused={focus === 'composer'}
             isStreaming={isStreaming}
             isTemporary={isTemporary}

@@ -22,7 +22,7 @@ export {
 export interface QueuedMessage {
   id: string;
   text: string;
-  attachments?: ChatAttachment[];
+  attachments: ChatAttachment[];
 }
 
 export interface ComposerProps {
@@ -174,6 +174,8 @@ export function Composer({
             placeholder={
               isStreaming
                 ? 'Queue next message... (Ctrl+C or Esc to cancel)'
+                : queuedMessages.length > 0
+                  ? 'Enter to resume queued messages, Ctrl+X to clear'
                 : isTemporary
                   ? 'Temporary message... or /help'
                   : 'Message or /help for shortcuts'
