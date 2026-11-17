@@ -429,10 +429,14 @@ export function App({
       setPinnedChats(pinnedRes);
       setFolders((prev) => {
         const prevById = new Map(prev.map((f) => [f.id, f]));
-        return folderList.map((f) => {
-          const existing = prevById.get(f.id);
-          return existing?.data && !f.data ? { ...f, data: existing.data } : f;
-        });
+        return folderList
+          .map((f) => {
+            const existing = prevById.get(f.id);
+            return existing?.data && !f.data ? { ...f, data: existing.data } : f;
+          })
+          .sort((a, b) =>
+            a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }),
+          );
       });
       const expanded = folderList.filter((folder) => folder.is_expanded);
       const entries = await Promise.all(expanded.map(async (folder) =>
@@ -2122,7 +2126,12 @@ export function App({
                   setFolders((prev) =>
                     prev.some((folder) => folder.id === createdFolder.id)
                       ? prev
-                      : [...prev, createdFolder],
+                      : [...prev, createdFolder].sort((a, b) =>
+                          a.name.localeCompare(b.name, undefined, {
+                            sensitivity: 'base',
+                            numeric: true,
+                          }),
+                        ),
                   );
                 }
                 void refreshSidebarRef.current();
