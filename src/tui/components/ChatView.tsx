@@ -20,6 +20,7 @@ import {
   wrapDisplayWidth,
   wrapAnsiLines,
   wrapOsc8,
+  type MarkdownCopyButton,
   type MarkdownLinkSpan,
 } from '../utils/markdown.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
@@ -30,6 +31,7 @@ export interface RenderedLine {
   key: string;
   msgIdx?: number;
   links?: MarkdownLinkSpan[];
+  copyButton?: MarkdownCopyButton;
   ansi: string;
   gutterCols?: number;
   expandSourcesId?: string;
@@ -575,6 +577,11 @@ export function ChatView({
             key: `${msg.id}:body-${lineIdx}`,
             msgIdx: idx,
             links: shiftedLinks,
+            copyButton: mdLine.copyButton ? {
+              ...mdLine.copyButton,
+              startCol: mdLine.copyButton.startCol + 4,
+              endCol: mdLine.copyButton.endCol + 4,
+            } : undefined,
             gutterCols: 4,
             ansi: `${bodyGutter}${mdLine.text}`,
           });
@@ -797,19 +804,19 @@ export function ChatView({
         if (localX >= 0 && localX < width && localY >= 1 && localY <= visLen) {
           const line = visibleLinesRef.current[localY - 1];
           const branchCol = localX - 2;
-          const branchSpan =
-            line?.branchNav &&
-            branchCol >= line.branchNav.startCol &&
-            branchCol < line.branchNav.endCol
+          const action = [line?.branchNav, line?.copyButton].find((span) =>
+            span && branchCol >= span.startCol && branchCol < span.endCol);
+          const actionSpan =
+            action
               ? {
-                  startCol: line.branchNav.startCol,
-                  endCol: line.branchNav.endCol,
+                  startCol: action.startCol,
+                  endCol: action.endCol,
                   url: '',
                 }
               : undefined;
           const hitLink =
             findClickedLink(line, localX) ??
-            branchSpan ??
+            actionSpan ??
             (line?.openUrl
               ? { startCol: 0, endCol: displayWidth(line.ansi), url: line.openUrl }
               : undefined);
@@ -861,6 +868,12 @@ export function ChatView({
         setSelection(null);
         if (drag.pressLocalY >= 1 && drag.pressLocalY <= visLen) {
           const clickedLine = visibleLinesRef.current[drag.pressLocalY - 1];
+          const button = clickedLine?.copyButton;
+          const col = drag.pressLocalX - 2;
+          if (button && col >= button.startCol && col < button.endCol) {
+            onCopyMessage(button.content);
+            return;
+          }
           if (clickedLine?.branchNav && !isStreaming) {
             const nav = clickedLine.branchNav;
             const col = drag.pressLocalX - 2;

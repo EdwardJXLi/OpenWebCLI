@@ -83,6 +83,30 @@ describe('markdown renderer', () => {
     }
   });
 
+  it('attaches copy buttons to the original block contents across languages and nesting', () => {
+    const content = '  日本 **literal**  \n\n' + 'long content '.repeat(8);
+    for (const language of ['', 'text', 'markdown', 'ts', 'very-long-language-label-日本']) {
+      for (const width of [20, 60]) {
+        for (const nesting of ['plain', 'quote', 'list']) {
+          const block = `\`\`\`${language}\n${content}\n\`\`\``;
+          const sample = nesting === 'list'
+            ? '- item\n\n' + block.split('\n').map((line) => `  ${line}`).join('\n')
+            : block.split('\n').map((line) => `${nesting === 'quote' ? '> ' : ''}${line}`).join('\n');
+          const lines = renderMarkdownLines(sample, width);
+          const buttons = lines.filter((line) => line.copyButton);
+          assert.equal(buttons.length, 1, sample);
+          const header = buttons[0]!;
+          const button = header.copyButton!;
+          assert.equal(button.content, content);
+          assert.equal(slicePlainColumns(header.text, button.startCol, button.endCol), '[COPY]');
+          assert.ok(displayWidth(header.text) <= width);
+        }
+      }
+    }
+    const blocks = renderMarkdownLines('```text\nfirst\n```\n\n```text\nsecond\n```', 40);
+    assert.deepEqual(blocks.flatMap((line) => line.copyButton ? [line.copyButton.content] : []), ['first', 'second']);
+  });
+
   it('extracts accurate link spans and OSC 8 sequences for markdown and code URLs', () => {
     const sample = [
       'Visit [Docs](https://example.com/docs) or https://openwebui.com',

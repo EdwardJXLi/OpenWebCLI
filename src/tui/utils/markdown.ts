@@ -13,7 +13,16 @@ export interface MarkdownLinkSpan {
 export interface RenderedMarkdownLine {
   text: string;
   links: MarkdownLinkSpan[];
+  copyButton?: MarkdownCopyButton;
 }
+
+export interface MarkdownCopyButton {
+  startCol: number;
+  endCol: number;
+  content: string;
+}
+
+type MarkdownBlockLine = string | Pick<RenderedMarkdownLine, 'text' | 'copyButton'>;
 
 export function isClickableUrl(raw: string): boolean {
   if (!raw || /[\x00-\x1f\x7f]/.test(raw)) {
@@ -459,8 +468,8 @@ function renderInlineTokens(tokens: Token[] | undefined): string {
     .join('');
 }
 
-function renderList(token: Tokens.List, width: number, depth = 0): string[] {
-  const lines: string[] = [];
+function renderList(token: Tokens.List, width: number, depth = 0): MarkdownBlockLine[] {
+  const lines: MarkdownBlockLine[] = [];
   const indent = '  '.repeat(depth);
 
   token.items.forEach((item, idx) => {
@@ -474,7 +483,7 @@ function renderList(token: Tokens.List, width: number, depth = 0): string[] {
 
     const itemTokens = item.tokens ?? [];
     const inlineParts: string[] = [];
-    const nestedLines: string[] = [];
+    const nestedLines: MarkdownBlockLine[] = [];
 
     for (const child of itemTokens) {
       if (child.type === 'list') {
@@ -553,8 +562,8 @@ function renderTable(token: Tokens.Table, width: number): string[] {
   ];
 }
 
-function renderBlockTokens(tokens: Token[], width: number): string[] {
-  const lines: string[] = [];
+function renderBlockTokens(tokens: Token[], width: number): MarkdownBlockLine[] {
+  const lines: MarkdownBlockLine[] = [];
 
   for (const token of tokens) {
     switch (token.type) {
@@ -584,9 +593,18 @@ function renderBlockTokens(tokens: Token[], width: number): string[] {
         const codeLines = c.text.split('\n');
         const language = c.lang ? ` ${c.lang} ` : '';
         const borderWidth = width;
-        const lang = wrapAnsiLines(language, borderWidth - 3)[0]!;
+        const buttonLabel = '[COPY]';
+        const lang = wrapAnsiLines(language, borderWidth - buttonLabel.length - 5)[0]!;
+        const rule = '─'.repeat(borderWidth - displayWidth(lang) - buttonLabel.length - 4);
         const codeWidth = borderWidth - 4;
-        lines.push(chalk.dim(`┌─${lang}${'─'.repeat(borderWidth - displayWidth(lang) - 3)}┐`));
+        lines.push({
+          text: `${chalk.dim(`┌─${lang}${rule}`)}${chalk.bold(buttonLabel)}${chalk.dim('─┐')}`,
+          copyButton: {
+            startCol: borderWidth - buttonLabel.length - 2,
+            endCol: borderWidth - 2,
+            content: c.text,
+          },
+        });
         for (const rawCodeLine of codeLines) {
           for (const codeLine of wrapAnsiLines(linkifyCodeLine(rawCodeLine), codeWidth)) {
             const padding = ' '.repeat(Math.max(0, codeWidth - displayWidth(codeLine)));
@@ -603,7 +621,15 @@ function renderBlockTokens(tokens: Token[], width: number): string[] {
           if (line === '' && inner[inner.length - 1] === line) {
             continue;
           }
-          lines.push(`${chalk.dim('▎')} ${chalk.italic(line)}`);
+          const rendered = typeof line === 'string' ? { text: line } : line;
+          lines.push({
+            text: `${chalk.dim('▎')} ${chalk.italic(rendered.text)}`,
+            copyButton: rendered.copyButton ? {
+              ...rendered.copyButton,
+              startCol: rendered.copyButton.startCol + 2,
+              endCol: rendered.copyButton.endCol + 2,
+            } : undefined,
+          });
         }
         lines.push('');
         break;
@@ -644,10 +670,21 @@ export function renderMarkdownLines(markdown: string, width = 80): RenderedMarkd
   while (lines.length > 0 && lines[lines.length - 1] === '') {
     lines.pop();
   }
-  return lines.flatMap((line) => wrapAnsiLines(line, Math.max(20, width))).map((text) => ({
-    text,
-    links: extractLineLinkSpans(text),
-  }));
+  return lines.flatMap((line) => {
+    const rendered = typeof line === 'string' ? { text: line } : line;
+    let offset = 0;
+    return wrapAnsiLines(rendered.text, Math.max(20, width)).map((text) => {
+      const endCol = offset + displayWidth(text);
+      const button = rendered.copyButton;
+      const copyButton = button && button.startCol >= offset && button.endCol <= endCol ? {
+        ...button,
+        startCol: button.startCol - offset,
+        endCol: button.endCol - offset,
+      } : undefined;
+      offset = endCol;
+      return { text, links: extractLineLinkSpans(text), copyButton };
+    });
+  });
 }
 
 export function renderMarkdown(markdown: string, width = 80): string {

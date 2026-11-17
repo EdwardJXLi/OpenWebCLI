@@ -10,6 +10,58 @@ import type { OpenWebUIClient } from '../src/api/client.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import { renderTerminal } from './terminal.js';
 
+it('copies only the clicked block contents after resizing and leaves dragging available', async () => {
+  const contents = ['  日本 **literal**  \n\n' + 'long content '.repeat(5), '# Markdown\n\n- item'];
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
+  const messages = getActiveBranch(turn.chat);
+  messages[1]!.content = contents.map((content, i) => `\`\`\`${i ? 'markdown' : 'text'}\n${content}\n\`\`\``).join('\n\n');
+  const copied: string[] = [];
+  const props = {
+    chatKey: 'copy-blocks', chat: turn.chat, messages: [messages[1]!],
+    isStreaming: false, focused: false, originX: 4, originY: 3, width: 76, height: 24,
+    onEditUserMessage: () => {}, onRegenerateMessage: () => {}, onSwitchBranch: () => {},
+    onCopyMessage: (text: string) => { copied.push(text); },
+  };
+  const terminal = await renderTerminal(React.createElement(ChatView, props));
+  const click = async (x: number, y: number) => {
+    for (const action of ['press', 'release'] as const) {
+      mouseEmitter.emit('mouse', { action, button: 0, x, y });
+      await terminal.flush();
+    }
+  };
+  try {
+    for (const width of [76, 40]) {
+      terminal.clearOutput();
+      await terminal.rerender(React.createElement(ChatView, { ...props, width }));
+      const rows = terminal.output().split('\n');
+      const buttons = rows.flatMap((line, row) => {
+        const col = line.indexOf('[COPY]');
+        return col >= 0 ? [{ x: col + props.originX, y: row + props.originY }] : [];
+      }).slice(0, 2);
+      assert.equal(buttons.length, 2);
+      for (const button of buttons) {
+        const before = copied.length;
+        await click(button.x - 1, button.y);
+        assert.equal(copied.length, before);
+        mouseEmitter.emit('mouse', { action: 'motion', button: 3, ...button });
+        await terminal.flush();
+        await click(button.x, button.y);
+        assert.equal(copied.length, before + 1);
+      }
+      assert.deepEqual(copied.slice(-2), contents);
+      const button = buttons[0]!;
+      const before = copied.length;
+      mouseEmitter.emit('mouse', { action: 'press', button: 0, ...button });
+      mouseEmitter.emit('mouse', { action: 'motion', button: 0, x: button.x + 2, y: button.y });
+      mouseEmitter.emit('mouse', { action: 'release', button: 0, x: button.x + 2, y: button.y });
+      await terminal.flush();
+      assert.equal(copied.length, before);
+    }
+  } finally {
+    terminal.close();
+  }
+});
+
 it('copies the entire selected message with c and keeps y as an alias', async () => {
   const question = 'Explain **Markdown**.\nInclude code.';
   const answer = Array.from({ length: 12 }, (_, i) => `Line ${i}: **content**`).join('\n');
