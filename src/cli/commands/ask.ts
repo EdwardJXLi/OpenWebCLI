@@ -104,6 +104,9 @@ export function registerAskCommand(program: Command): void {
           client.listTools().catch(() => null),
           opts.chat ? client.getChat(opts.chat) : Promise.resolve(null),
         ]);
+      if (existingChat) {
+        void client.markChatRead(existingChat.id);
+      }
       const existingChatObj = existingChat ? normalizeChatObject(existingChat.chat) : null;
       const existingFolder =
         !opts.model && !existingChatObj?.models?.[0] && existingChat?.folder_id
@@ -323,6 +326,10 @@ export function registerAskCommand(program: Command): void {
         if (opts.stream && !opts.json) {
           process.stdout.write('\n');
         }
+      }
+
+      if (chatId) {
+        await client.markChatRead(chatId);
       }
 
       if (opts.json) {

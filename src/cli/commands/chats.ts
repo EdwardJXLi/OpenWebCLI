@@ -59,6 +59,7 @@ export function registerChatsCommand(program: Command): void {
     .action(async (chatId: string, opts: { json?: boolean }, cmd: Command) => {
       const { client } = await createClientFromOptions(cmd.optsWithGlobals<GlobalCliOptions>());
       const chatRes = await client.getChat(chatId);
+      await client.markChatRead(chatId);
       if (opts.json) {
         process.stdout.write(`${JSON.stringify(chatRes, null, 2)}\n`);
         return;

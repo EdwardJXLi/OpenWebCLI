@@ -433,6 +433,7 @@ export function App({
 
         if (initialChatId) {
           const loaded = await client.getChat(initialChatId);
+          void client.markChatRead(loaded.id);
           const normalized = normalizeChatObject(loaded.chat);
           const chatFolder =
             !normalized.models?.[0] && loaded.folder_id
@@ -514,6 +515,7 @@ export function App({
       draftSeqRef.current += 1;
       try {
         const res = await client.getChat(chatId);
+        void client.markChatRead(res.id);
         const normalized = normalizeChatObject(res.chat);
         const folderIdFromSidebar = Object.entries(folderChats).find(([, items]) =>
           items.some((item) => item.id === chatId),
@@ -934,6 +936,9 @@ export function App({
           flashNotice(message);
         }
       } finally {
+        if (persistedChatId && activeChatIdRef.current === persistedChatId) {
+          void client.markChatRead(persistedChatId);
+        }
         if (generationRunIdRef.current === runId) {
           abortRef.current = null;
           streamingRef.current = false;
@@ -1841,6 +1846,7 @@ export function App({
                     await client.updateChat(id, updated);
                     if (id === activeChatId) {
                       setChatObj((prev) => ({ ...prev, title: newTitle }));
+                      void client.markChatRead(id);
                     }
                     void refreshSidebar();
                   })();
@@ -1893,7 +1899,10 @@ export function App({
                 const switched = switchBranch(chatObj, msgId, dir);
                 setChatObj(switched);
                 if (activeChatId) {
-                  void client.updateChat(activeChatId, switched).catch(() => {});
+                  void client
+                    .updateChat(activeChatId, switched)
+                    .then(() => client.markChatRead(activeChatId))
+                    .catch(() => {});
                 }
               }}
               onCopyMessage={(content) => {

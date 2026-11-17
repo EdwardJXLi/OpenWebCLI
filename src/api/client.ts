@@ -585,6 +585,91 @@ export class OpenWebUIClient {
     return this.request(`/api/v1/chats/${encodeURIComponent(chatId)}`);
   }
 
+  private socketAuthToken(): string | undefined {
+    if (this.token) {
+      return this.token;
+    }
+    for (const [name, value] of Object.entries(this.extraHeaders)) {
+      if (name.toLowerCase() === 'authorization') {
+        const match = /^Bearer\s+(.+)$/i.exec(value.trim());
+        if (match?.[1]) {
+          return match[1];
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private socketIoUrl(): string {
+    const url = new URL(this.baseUrl);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/ws/socket.io/`;
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('EIO', '4');
+    url.searchParams.set('transport', 'websocket');
+    return url.toString();
+  }
+
+  // OpenWebUI has no HTTP route for marking one chat read; the web client emits
+  // this Socket.IO event, which updates last_read_at server-side.
+  async markChatRead(chatId: string, timeoutMs = 2000): Promise<void> {
+    const token = this.socketAuthToken();
+    if (!token) {
+      return;
+    }
+
+    const { promise, resolve } = Promise.withResolvers<void>();
+    let socket: WebSocket | undefined;
+    let settled = false;
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      socket?.close();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+
+    try {
+      socket = new WebSocket(this.socketIoUrl());
+    } catch {
+      finish();
+      return promise;
+    }
+
+    socket.addEventListener('message', (event) => {
+      if (typeof event.data !== 'string') {
+        return;
+      }
+      const packet = event.data;
+      if (packet.startsWith('0')) {
+        socket?.send(`40${JSON.stringify({ token })}`);
+      } else if (packet.startsWith('40')) {
+        socket?.send(
+          `42${JSON.stringify([
+            'events:chat',
+            { chat_id: chatId, data: { type: 'last_read_at' } },
+          ])}`,
+        );
+      } else if (packet === '2') {
+        socket?.send('3');
+      } else if (packet.startsWith('42')) {
+        if (packet.includes(chatId)) {
+          finish();
+        }
+      } else if (packet.startsWith('44')) {
+        finish();
+      }
+    });
+    socket.addEventListener('close', finish);
+    socket.addEventListener('error', finish);
+
+    return promise;
+  }
+
   async createChat(
     chat: ChatObject,
     options: { folder_id?: string | null; variables?: Record<string, unknown> | null } = {},
