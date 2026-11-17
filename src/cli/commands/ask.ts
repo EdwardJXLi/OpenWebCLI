@@ -9,6 +9,7 @@ import {
   getActiveBranch,
   getMessageReasoning,
   getMessageText,
+  isImageAttachment,
   normalizeChatObject,
   toCompletionMessages,
   updateMessageNode,
@@ -72,6 +73,7 @@ async function resolveFileAttachment(
     type: 'file',
     id: uploaded.id,
     name: uploaded.filename ?? path.basename(fileArg),
+    file: { meta: uploaded.meta },
   };
 }
 
@@ -220,8 +222,9 @@ export function registerAskCommand(program: Command): void {
       }
 
       const attachments = Array.from(new Map([
-        ...(existingChatObj?.files ?? []),
-        ...(existingChatObj ? getActiveBranch(existingChatObj).flatMap((node) => node.files ?? []) : []),
+        ...(existingChatObj?.files ?? []).filter((attachment) => !isImageAttachment(attachment)),
+        ...(existingChatObj ? getActiveBranch(existingChatObj).flatMap((node) => node.files ?? []) : [])
+          .filter((attachment) => !isImageAttachment(attachment)),
         ...newAttachments,
       ].map((attachment) => [`${attachment.type}:${attachment.id}`, attachment])).values());
 

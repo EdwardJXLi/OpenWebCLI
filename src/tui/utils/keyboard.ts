@@ -43,6 +43,7 @@ export const SLASH_COMMANDS = [
   '/system',
   '/params',
   '/attach',
+  '/paste',
   '/knowledge',
   '/prompt',
   '/memories',

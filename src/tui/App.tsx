@@ -11,6 +11,7 @@ import {
   createRegenerateBranch,
   getActiveBranch,
   getMessageText,
+  isImageAttachment,
   normalizeChatObject,
   switchBranch,
   toCompletionMessages,
@@ -72,6 +73,7 @@ import {
   clipboardEmitter,
   copyActiveTextSelection,
   copyToClipboard,
+  readClipboardImage,
 } from './utils/clipboard.js';
 import { resolveCtrlCAction, type FocusPane } from './utils/keyboard.js';
 import { isSgrMouseInput, mouseEmitter, type MouseEvent } from './utils/mouse.js';
@@ -117,6 +119,7 @@ const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'system', label: 'Edit System Prompt', shortcut: '/system' },
   { id: 'params', label: 'Edit Model Parameters', shortcut: '/params' },
   { id: 'rag', label: 'Attach Files & Knowledge Bases (RAG)', shortcut: '/knowledge' },
+  { id: 'paste_image', label: 'Paste Image', shortcut: 'Ctrl+V' },
   { id: 'prompts', label: 'Insert Prompt Template', shortcut: '/prompt' },
   { id: 'memories', label: 'Manage Memories', shortcut: '/memories' },
   { id: 'features', label: 'Toggle Features & Server Tools', shortcut: '/tools' },
@@ -131,7 +134,8 @@ const PALETTE_COMMANDS: PaletteCommand[] = [
 type ChatSettings = { system: string; params: ChatParams; models: string[] };
 
 function getChatAttachments(chat: ChatObject): ChatAttachment[] {
-  const attachments = [...(chat.files ?? []), ...getActiveBranch(chat).flatMap((message) => message.files ?? [])];
+  const attachments = [...(chat.files ?? []), ...getActiveBranch(chat).flatMap((message) => message.files ?? [])]
+    .filter((attachment) => !isImageAttachment(attachment));
   return Array.from(new Map(attachments.map((attachment) => [`${attachment.type}:${attachment.id}`, attachment])).values());
 }
 
@@ -209,6 +213,8 @@ export function App({
   const noticeTimerRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const draftSeqRef = useRef(0);
   const chatSessionRef = useRef(0);
+  const imagePasteInFlightRef = useRef(false);
+  const imagePasteSeqRef = useRef(0);
   const deletingChatIdsRef = useRef(new Set<string>());
   const chatLoadingRef = useRef(false);
   const readyRef = useRef(false);
@@ -1241,6 +1247,40 @@ export function App({
     ],
   );
 
+  const pasteClipboardImage = useCallback(async () => {
+    if (!readyRef.current || chatLoadingRef.current) {
+      flashNotice('Wait for the chat to finish loading.');
+      return;
+    }
+    if (imagePasteInFlightRef.current) return;
+    const session = chatSessionRef.current;
+    const request = ++imagePasteSeqRef.current;
+    const isCurrent = () => session === chatSessionRef.current && request === imagePasteSeqRef.current;
+    imagePasteInFlightRef.current = true;
+    flashNotice('Reading clipboard image...');
+    try {
+      const image = await readClipboardImage();
+      if (!isCurrent()) return;
+      if (!image) {
+        flashNotice('No image in the clipboard.');
+        return;
+      }
+      setAttachments((prev) => [...prev, {
+        type: 'image',
+        id: crypto.randomUUID(),
+        name: image.filename,
+        size: image.data.length,
+        url: `data:${image.mimeType};base64,${image.data.toString('base64')}`,
+      }]);
+      setFocus('composer');
+      flashNotice(`Attached ${image.filename}`);
+    } catch (error) {
+      if (isCurrent()) flashNotice(error instanceof Error ? error.message : 'Could not paste clipboard image.');
+    } finally {
+      imagePasteInFlightRef.current = false;
+    }
+  }, [flashNotice]);
+
   const handlePaletteAction = useCallback(
     (actionId: string) => {
       setModal(null);
@@ -1262,6 +1302,9 @@ export function App({
           break;
         case 'rag':
           setModal({ kind: 'rag', tab: 'knowledge' });
+          break;
+        case 'paste_image':
+          void pasteClipboardImage();
           break;
         case 'prompts':
           setModal({ kind: 'prompts' });
@@ -1293,7 +1336,7 @@ export function App({
           break;
       }
     },
-    [startNewChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout, runAction],
+    [startNewChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout, runAction, pasteClipboardImage],
   );
 
   const resolveActiveModelId = useCallback((): string | undefined => {
@@ -1335,7 +1378,7 @@ export function App({
       const modelMeta = models.find((m) => m.id === modelId);
       const isFirstTurn = getActiveBranch(chatObj).length === 0;
       const baseChat = isFirstTurn
-        ? { ...chatObj, title: text.slice(0, 60), system: systemPrompt || undefined }
+        ? { ...chatObj, title: text.slice(0, 60) || 'Image', system: systemPrompt || undefined }
         : chatObj;
       const filesForMsg = msgAttachments ?? attachments;
 
@@ -1381,7 +1424,7 @@ export function App({
   const handleSendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
-      if (!text) {
+      if (!text && !attachments.some((attachment) => attachment.type === 'image')) {
         if (!streamingRef.current && readyRef.current && !chatLoadingRef.current) {
           const [next, ...rest] = queuedMessagesRef.current;
           if (next) {
@@ -1414,7 +1457,7 @@ export function App({
             return;
           case '/help':
             flashNotice(
-              'Shortcuts: Ctrl+K palette | Ctrl+P models | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
+              'Shortcuts: Ctrl+K palette | Ctrl+P models | Ctrl+V paste image | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
             );
             return;
           case '/model':
@@ -1471,12 +1514,16 @@ export function App({
                   type: 'file',
                   id: uploaded.id,
                   name: uploaded.filename ?? path.basename(arg),
+                  file: { meta: uploaded.meta },
                 },
               ]);
               flashNotice(`Attached ${uploaded.filename ?? arg}`);
             } catch (err) {
               flashNotice(err instanceof Error ? err.message : 'Upload failed');
             }
+            return;
+          case '/paste':
+            await pasteClipboardImage();
             return;
           case '/knowledge':
             setModal({ kind: 'rag', tab: 'knowledge' });
@@ -1504,6 +1551,7 @@ export function App({
             await handleLogout();
             return;
           case '/clear-attachments':
+            imagePasteSeqRef.current += 1;
             setAttachments([]);
             flashNotice('Cleared attachments');
             return;
@@ -1516,6 +1564,10 @@ export function App({
         }
       }
 
+      if (imagePasteInFlightRef.current) {
+        flashNotice('Wait for the image paste to finish.');
+        return;
+      }
       if (!readyRef.current || chatLoadingRef.current) {
         flashNotice(initializationError ?? 'Wait for the chat to finish loading.');
         return;
@@ -1528,6 +1580,7 @@ export function App({
 
       setSlashCompletion(null);
       setComposerValue('');
+      setAttachments((prev) => prev.filter((attachment) => !isImageAttachment(attachment)));
 
       if (streamingRef.current || queuedMessagesRef.current.length > 0) {
         enqueueMessage({
@@ -1572,6 +1625,7 @@ export function App({
       initializationError,
       connection.profileName,
       updateChatSettings,
+      pasteClipboardImage,
     ],
   );
 
@@ -1797,6 +1851,10 @@ export function App({
       }
       if (key.ctrl && input === 'k') {
         setModal((m) => (m?.kind === 'palette' ? null : { kind: 'palette' }));
+        return;
+      }
+      if (key.ctrl && input === 'v' && focus === 'composer') {
+        void pasteClipboardImage();
         return;
       }
       if (

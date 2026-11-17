@@ -88,11 +88,17 @@ describe('ask command', () => {
     let completion: Record<string, any> | undefined;
     const existing = {
       id: 'saved', title: 'Saved', models: ['model'], params: { temperature: 0.2, top_p: 0.7 },
-      files: [{ type: 'collection', id: 'knowledge' }],
+      files: [
+        { type: 'collection', id: 'knowledge' },
+        { type: 'file', id: 'uploaded-image', name: 'screenshot.png' },
+      ],
       history: {
         currentId: 'old-assistant',
         messages: {
-          'old-user': { id: 'old-user', parentId: null, childrenIds: ['old-assistant'], role: 'user', content: 'old', timestamp: 1, files: [{ type: 'file', id: 'document' }] },
+          'old-user': { id: 'old-user', parentId: null, childrenIds: ['old-assistant'], role: 'user', content: 'old', timestamp: 1, files: [
+            { type: 'file', id: 'document' },
+            { type: 'image', id: 'pasted-image', url: 'data:image/png;base64,example' },
+          ] },
           'old-assistant': { id: 'old-assistant', parentId: 'old-user', childrenIds: [], role: 'assistant', content: 'previous', timestamp: 2, done: true },
         },
       },

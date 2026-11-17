@@ -4,12 +4,14 @@ import React from 'react';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { App } from '../src/tui/App.js';
 import { OpenWebUIClient } from '../src/api/client.js';
 import { createEmptyChat } from '../src/api/chatTree.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import type { ChatObject, ChatResponse, SessionUser, ChatCompletionRequest } from '../src/api/types.js';
 import { renderTerminal } from './terminal.js';
+import { clipboardPng, withClipboardHelpers, writeClipboardHelper } from './clipboard.js';
 
 function chatRecord(id: string, chat: ChatObject = createEmptyChat({ title: `CHAT-${id}`, model: 'model' })): ChatResponse {
   return { id, user_id: 'user', title: chat.title, chat, created_at: 1, updated_at: 1 };
@@ -52,6 +54,98 @@ async function send(terminal: Awaited<ReturnType<typeof renderApp>>, text: strin
   await terminal.input(text);
   await terminal.input('\r');
 }
+
+async function waitForTerminal(terminal: Awaited<ReturnType<typeof renderApp>>, condition: () => boolean) {
+  for (let attempt = 0; attempt < 100 && !condition(); attempt += 1) {
+    await delay(10);
+    await terminal.flush();
+  }
+  assert.ok(condition(), 'Terminal did not reach the expected state');
+}
+
+for (const temporary of [false, true]) {
+  it(`sends an uploaded image only with its original turn in ${temporary ? 'temporary' : 'saved'} chat`, async () => {
+    const { client, requests, saved } = mockClient({
+      uploadFile: async () => ({ id: 'image-file', filename: 'screenshot.png', meta: { content_type: 'image/png' } }),
+    });
+    const terminal = await renderApp(client);
+    try {
+      if (temporary) await send(terminal, '/temp');
+      await send(terminal, '/attach /tmp/screenshot.png');
+      await send(terminal, 'Describe this image');
+      assert.equal(requests[0]?.files?.[0]?.id, 'image-file');
+      await send(terminal, 'Follow-up');
+      assert.equal(requests[1]?.files, undefined);
+      assert.equal(requests[1]?.user_message?.files, undefined);
+      if (!temporary) {
+        const users = getActiveBranch(saved.get('created')!.chat).filter(message => message.role === 'user');
+        assert.equal(users[0]?.files?.[0]?.id, 'image-file');
+        assert.equal(users[1]?.files, undefined);
+      }
+    } finally { terminal.close(); }
+  });
+
+  it(`pastes and sends an image in ${temporary ? 'temporary' : 'saved'} chat without attaching it to later turns`, { skip: process.platform !== 'linux' }, async () => {
+    await withClipboardHelpers(async (directory) => {
+      await writeClipboardHelper(directory, 'wl-paste', `process.stdout.write(Buffer.from('${clipboardPng.toString('base64')}', 'base64'));`);
+      const { client, requests, saved } = mockClient();
+      const terminal = await renderApp(client);
+      const prompt = temporary ? '' : 'Describe this image';
+      const url = `data:image/png;base64,${clipboardPng.toString('base64')}`;
+      try {
+        if (temporary) await send(terminal, '/temp');
+        await terminal.input(prompt);
+        if (temporary) await send(terminal, '/paste');
+        else await terminal.input('\x16');
+        await waitForTerminal(terminal, () => terminal.output().includes('Attached clipboard-'));
+        assert.equal(requests.length, 0);
+        await terminal.input('\r');
+        assert.deepEqual(requests[0]?.messages, [{ role: 'user', content: [
+          { type: 'text', text: prompt }, { type: 'image_url', image_url: { url } },
+        ] }]);
+        assert.equal(requests[0]?.files?.[0]?.type, 'image');
+        if (!temporary) {
+          assert.equal(Object.values(saved.get('created')!.chat.history.messages).find(message => message.role === 'user')?.files?.[0]?.url, url);
+        }
+        await send(terminal, 'Follow-up');
+        assert.equal(requests[1]?.files, undefined);
+        const userMessages = requests[1]?.messages.filter(message => message.role === 'user');
+        assert.deepEqual(userMessages, [requests[0]?.messages[0], { role: 'user', content: 'Follow-up' }]);
+      } finally { terminal.close(); }
+    });
+  });
+}
+
+it('ignores an image read after switching chats and preserves the prompt while paste is pending', { skip: process.platform !== 'linux' }, async () => {
+  await withClipboardHelpers(async (directory) => {
+    const releasePath = path.join(directory, 'release');
+    await writeClipboardHelper(directory, 'wl-paste', `
+      const fs = require('node:fs');
+      const timer = setInterval(() => {
+        if (!fs.existsSync(${JSON.stringify(releasePath)})) return;
+        clearInterval(timer);
+        process.stdout.write(Buffer.from('${clipboardPng.toString('base64')}', 'base64'));
+      }, 10);
+    `);
+    const { client, requests } = mockClient();
+    const terminal = await renderApp(client);
+    try {
+      await terminal.input('Unsent question');
+      await terminal.input('\x16');
+      await terminal.input('\r');
+      assert.equal(requests.length, 0);
+      assert.ok(terminal.output().includes('Wait for the image paste to finish.'));
+      await terminal.input('\x0e');
+      terminal.clearOutput();
+      await fs.writeFile(releasePath, '');
+      await delay(100);
+      await terminal.flush();
+      await send(terminal, 'New chat question');
+      assert.equal(requests[0]?.files, undefined);
+      assert.deepEqual(requests[0]?.messages, [{ role: 'user', content: 'New chat question' }]);
+    } finally { terminal.close(); }
+  });
+});
 
 it('opens the model picker with the advertised shortcut and uses the selection for the first message', async () => {
   const { client, requests, saved } = mockClient({
@@ -156,7 +250,12 @@ it('isolates current attachments and restores saved attachments when switching c
     await terminal.input('\r');
     await send(terminal, 'No private file');
     assert.equal(requests[0]?.files, undefined);
-    saved.get('A')!.chat.files = [{ type: 'collection', id: 'saved-kb' }];
+    saved.get('A')!.chat.files = [
+      { type: 'collection', id: 'saved-kb' },
+      { type: 'image', id: 'pasted-image', url: 'data:image/png;base64,example' },
+      { type: 'file', id: 'uploaded-image', name: 'screenshot.png' },
+      { type: 'file', id: 'image-metadata', name: 'Screenshot', file: { meta: { content_type: 'image/png' } } },
+    ];
     await terminal.input('\t');
     await terminal.input('\r');
     await send(terminal, 'Use saved knowledge');

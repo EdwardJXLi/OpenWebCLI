@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import type {
   ChatAttachment,
+  ChatCompletionMessage,
   ChatMessageNode,
   ChatObject,
   ChatParams,
+  FileItem,
   OutputContentPart,
   OutputItem,
 } from './types.js';
@@ -797,6 +799,16 @@ export function getMessageText(node: Pick<ChatMessageNode, 'content' | 'output'>
   return getOutputText(node.output) || node.content || '';
 }
 
+export function isImageAttachment(attachment: ChatAttachment): boolean {
+  if (attachment.type === 'image') return true;
+  if (attachment.type !== 'file') return false;
+  const meta = attachment.file?.meta as FileItem['meta'];
+  if (typeof meta?.content_type === 'string') {
+    return meta.content_type.toLowerCase().startsWith('image/');
+  }
+  return /\.(avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp)$/i.test(attachment.name ?? '');
+}
+
 export function getMessageReasoning(
   node: Pick<ChatMessageNode, 'reasoning_content' | 'output'>,
 ): string {
@@ -897,8 +909,8 @@ export function getMessageToolCalls(
 export function toCompletionMessages(
   branch: ChatMessageNode[],
   systemPrompt?: string,
-): Array<{ role: string; content: string }> {
-  const out: Array<{ role: string; content: string }> = [];
+): ChatCompletionMessage[] {
+  const out: ChatCompletionMessage[] = [];
   const trimmedSystem = systemPrompt?.trim();
   if (trimmedSystem) {
     out.push({ role: 'system', content: trimmedSystem });
@@ -912,9 +924,20 @@ export function toCompletionMessages(
     if (node.role === 'system' && trimmedSystem) {
       continue;
     }
+    const images = node.role === 'user'
+      ? (node.files ?? []).flatMap((file) => file.type === 'image' && file.url ? [file.url] : [])
+      : [];
     out.push({
       role: node.role,
-      content: text,
+      content: images.length > 0
+        ? [
+            { type: 'text', text },
+            ...images.map((url) => ({
+              type: 'image_url' as const,
+              image_url: { url },
+            })),
+          ]
+        : text,
     });
   }
 

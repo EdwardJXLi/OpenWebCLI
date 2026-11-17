@@ -155,7 +155,7 @@ export function Composer({
                 color={att.type === 'collection' ? 'blue' : 'yellow'}
                 bold
               >
-                [{att.type === 'collection' ? 'KB' : 'File'}: {att.name ?? att.id}]{' '}
+                [{att.type === 'collection' ? 'KB' : att.type === 'image' ? 'Image' : 'File'}: {att.name ?? att.id}]{' '}
               </Text>
             ))}
           </Text>

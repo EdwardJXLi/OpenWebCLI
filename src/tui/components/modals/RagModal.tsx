@@ -79,6 +79,7 @@ export function RagModal({
         type: 'file',
         id: f.id,
         name: f.filename ?? f.meta?.name ?? f.id,
+        file: { meta: f.meta },
       });
     } else if (tab === 'knowledge' && knowledge[targetIdx]) {
       const k = knowledge[targetIdx]!;
@@ -182,6 +183,7 @@ export function RagModal({
         type: 'file',
         id: uploaded.id,
         name: uploaded.filename ?? trimmed,
+        file: { meta: uploaded.meta },
       });
       setUploadPath('');
       setStatusMsg(`Attached ${uploaded.filename ?? uploaded.id}`);

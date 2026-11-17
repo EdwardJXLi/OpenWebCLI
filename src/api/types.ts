@@ -136,8 +136,9 @@ export interface ChatParams {
 }
 
 export interface ChatAttachment {
-  type: 'file' | 'collection';
+  type: 'file' | 'collection' | 'image';
   id: string;
+  url?: string;
   name?: string;
   status?: string;
   size?: number;
@@ -399,9 +400,17 @@ export interface ToolInteractionResponse {
   timed_out?: boolean;
 }
 
+export interface ChatCompletionMessage {
+  role: string;
+  content: string | Array<
+    | { type: 'text'; text: string }
+    | { type: 'image_url'; image_url: { url: string } }
+  >;
+}
+
 export interface ChatCompletionRequest {
   model: string;
-  messages: Array<{ role: string; content: string }>;
+  messages: ChatCompletionMessage[];
   stream?: boolean;
   chat_id?: string;
   id?: string;

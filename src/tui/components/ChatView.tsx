@@ -328,7 +328,7 @@ export function ChatView({
             },
             {
               key: 'empty-5',
-              ansi: `  ${chalk.magenta.bold('/knowledge')} RAG  ${chalk.blue.bold('/tools')} tools  ${chalk.gray.bold('Tab')} focus`,
+              ansi: `  ${chalk.magenta.bold('/knowledge')} RAG  ${chalk.blue.bold('/tools')} tools  ${chalk.gray.bold('Ctrl+V')} image`,
             },
           ]
         : [
@@ -344,7 +344,7 @@ export function ChatView({
             },
             {
               key: 'empty-4',
-              ansi: `  ${chalk.magenta.bold('/knowledge')} RAG  ${chalk.blue.bold('/tools')} tools  ${chalk.gray.bold('Tab')} focus`,
+              ansi: `  ${chalk.magenta.bold('/knowledge')} RAG  ${chalk.blue.bold('/tools')} tools  ${chalk.gray.bold('Ctrl+V')} image`,
             },
           ];
       return {

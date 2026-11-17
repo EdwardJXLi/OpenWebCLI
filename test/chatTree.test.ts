@@ -10,13 +10,29 @@ import {
   getMessageReasoning,
   getMessageText,
   getMessageToolCalls,
+  isImageAttachment,
   getSiblingsInfo,
   switchBranch,
   toCompletionMessages,
   updateMessageNode,
 } from '../src/api/chatTree.js';
+import type { ChatAttachment } from '../src/api/types.js';
 
 describe('chatTree helpers', () => {
+  it('identifies image attachments by type, MIME metadata, and filename', () => {
+    const cases: Array<[ChatAttachment, boolean]> = [
+      [{ type: 'image', id: 'pasted' }, true],
+      [{ type: 'file', id: 'uploaded', name: 'Screenshot', file: { meta: { content_type: 'image/png' } } }, true],
+      [{ type: 'file', id: 'legacy', name: 'Screenshot.PNG' }, true],
+      [{ type: 'file', id: 'document', name: 'notes.pdf' }, false],
+      [{ type: 'collection', id: 'knowledge', name: 'screenshots.png' }, false],
+      [{ type: 'file', id: 'document', name: 'notes.png', file: { meta: { content_type: 'text/plain' } } }, false],
+    ];
+    for (const [attachment, expected] of cases) {
+      assert.equal(isImageAttachment(attachment), expected, attachment.id);
+    }
+  });
+
   it('appends turns, updates assistant response, and converts to completion messages', () => {
     let chat = createEmptyChat({ model: 'qwen3:8b', system: 'Be concise.' });
 
@@ -71,6 +87,30 @@ describe('chatTree helpers', () => {
 
     const edited = createEditedUserBranch(chat, 'u1', 'Edited question', 'llama3.2');
     assert.equal(getSiblingsInfo(edited.chat, edited.userMessageId).total, 2);
+  });
+
+  it('keeps images on their user turn when converting history and regenerating', () => {
+    const image = { type: 'image' as const, id: 'image', url: 'data:image/png;base64,example', name: 'image.png' };
+    const turn = appendUserAndAssistant(createEmptyChat(), 'Describe this', 'vision', {
+      files: [image, { type: 'collection', id: 'knowledge' }],
+    });
+    const answered = updateMessageNode(turn.chat, turn.assistantMessageId, { content: 'Description', done: true });
+    const next = appendUserAndAssistant(answered, 'Follow-up', 'vision');
+    assert.deepEqual(toCompletionMessages(getActiveBranch(next.chat)), [
+      { role: 'user', content: [
+        { type: 'text', text: 'Describe this' },
+        { type: 'image_url', image_url: { url: image.url } },
+      ] },
+      { role: 'assistant', content: 'Description' },
+      { role: 'user', content: 'Follow-up' },
+    ]);
+    const regenerated = createRegenerateBranch(answered, turn.assistantMessageId, 'vision');
+    assert.deepEqual(toCompletionMessages(getActiveBranch(regenerated.chat))[0], {
+      role: 'user', content: [
+        { type: 'text', text: 'Describe this' },
+        { type: 'image_url', image_url: { url: image.url } },
+      ],
+    });
   });
 
   it('extracts structured output text, reasoning, and tool calls', () => {
