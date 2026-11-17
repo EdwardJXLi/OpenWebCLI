@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { ChatTitleIdResponse, FolderItem } from '../../api/types.js';
+import { groupChatsByDate } from '../utils/chatGroups.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
 import { TextInput } from './TextInput.js';
 
@@ -53,7 +54,7 @@ type SidebarRow =
   | { kind: 'new_chat'; id: string }
   | { kind: 'new_folder_chat'; id: string; folder: FolderItem; depth: number }
   | { kind: 'spacer'; id: string }
-  | { kind: 'section'; id: string; label: string }
+  | { kind: 'section'; id: string; label: string; depth?: number; muted?: boolean }
   | {
       kind: 'folder';
       id: string;
@@ -243,13 +244,22 @@ export function Sidebar({
             depth: depth + 1,
           });
           appendFolderTree(folder.id, depth + 1);
-          for (const chat of chatsInFolder) {
+          for (const group of groupChatsByDate(chatsInFolder)) {
             out.push({
-              kind: 'chat',
-              id: `fchat:${folder.id}:${chat.id}`,
-              chat,
+              kind: 'section',
+              id: `sec:fchats:${folder.id}:${group.key}`,
+              label: group.label,
               depth: depth + 1,
+              muted: true,
             });
+            for (const chat of group.chats) {
+              out.push({
+                kind: 'chat',
+                id: `fchat:${folder.id}:${chat.id}`,
+                chat,
+                depth: depth + 1,
+              });
+            }
           }
         }
       }
@@ -264,13 +274,21 @@ export function Sidebar({
     if (rootChats.length > 0) {
       out.push({ kind: 'spacer', id: 'spc:chats' });
       out.push({ kind: 'section', id: 'sec:chats', label: 'Chats' });
-      for (const chat of rootChats) {
+      for (const group of groupChatsByDate(rootChats)) {
         out.push({
-          kind: 'chat',
-          id: `root:${chat.id}`,
-          chat,
-          depth: 0,
+          kind: 'section',
+          id: `sec:chats:${group.key}`,
+          label: group.label,
+          muted: true,
         });
+        for (const chat of group.chats) {
+          out.push({
+            kind: 'chat',
+            id: `root:${chat.id}`,
+            chat,
+            depth: 0,
+          });
+        }
       }
     }
 
@@ -637,9 +655,16 @@ export function Sidebar({
                   : row.label === 'Folders'
                     ? 'blue'
                     : 'cyan';
+              const indent = '  '.repeat(row.depth ?? 0);
               return (
-                <Text key={row.id} color={secColor} bold dimColor={!focused} wrap="truncate-end">
-                  ─ {row.label} ─
+                <Text
+                  key={row.id}
+                  color={row.muted ? 'gray' : secColor}
+                  bold={!row.muted}
+                  dimColor={!focused}
+                  wrap="truncate-end"
+                >
+                  {`${indent}─ ${row.label} ─`}
                 </Text>
               );
             }
