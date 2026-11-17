@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { Command } from 'commander';
 import {
   appendUserAndAssistant,
@@ -22,7 +23,14 @@ import {
   resolveDefaultModelId,
   resolveModelDefaults,
 } from '../../api/modelDefaults.js';
-import type { ChatAttachment, ChatFeatures, ChatParams } from '../../api/types.js';
+import type {
+  ChatAttachment,
+  ChatMessageNode,
+  ChatParams,
+  StreamEvent,
+  ToolInteractionRequest,
+  ToolInteractionResponse,
+} from '../../api/types.js';
 import {
   createClientFromOptions,
   readStdinIfPiped,
@@ -50,24 +58,74 @@ async function resolveFileAttachment(
   client: Awaited<ReturnType<typeof createClientFromOptions>>['client'],
   fileArg: string,
 ): Promise<ChatAttachment> {
+  let stat;
   try {
-    const stat = await fs.stat(path.resolve(fileArg));
-    if (stat.isFile()) {
-      const uploaded = await client.uploadFile(fileArg);
-      await client.waitForFileProcessed(uploaded.id);
-      return {
-        type: 'file',
-        id: uploaded.id,
-        name: uploaded.filename ?? path.basename(fileArg),
-      };
-    }
-  } catch {
-    // Treat as existing server file ID
+    stat = await fs.stat(path.resolve(fileArg));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  if (!stat) return { type: 'file', id: fileArg };
+  if (!stat.isFile()) throw new Error(`"${fileArg}" is not a file.`);
+  const uploaded = await client.uploadFile(fileArg);
+  await client.waitForFileProcessed(uploaded.id);
   return {
     type: 'file',
-    id: fileArg,
+    id: uploaded.id,
+    name: uploaded.filename ?? path.basename(fileArg),
   };
+}
+
+async function answerToolCall(request: ToolInteractionRequest): Promise<ToolInteractionResponse> {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) {
+    throw new Error(`Tool "${request.name}" requires ${request.kind === 'question' ? 'an answer' : 'approval'}. Run the command in a terminal or continue the saved chat in an interactive client.`);
+  }
+  const prompt = createInterface({ input: process.stdin, output: process.stderr });
+  const controller = new AbortController();
+  const abortPrompt = () => controller.abort();
+  request.signal?.addEventListener('abort', abortPrompt, { once: true });
+  if (request.signal?.aborted) abortPrompt();
+  prompt.once('SIGINT', abortPrompt);
+  prompt.once('close', abortPrompt);
+  try {
+    if (request.kind === 'approval') {
+      process.stderr.write(`\n${request.name}\n${JSON.stringify(request.arguments, null, 2)}\n`);
+      const answer = await prompt.question('Approve this tool call? [y/N]: ', { signal: controller.signal });
+      return { action: /^y(es)?$/i.test(answer.trim()) ? 'approve' : 'reject' };
+    }
+    const answers: Record<string, unknown> = {};
+    for (const question of request.questions ?? []) {
+      process.stderr.write(`\n${question.question}\n`);
+      question.options?.forEach((option, index) => {
+        process.stderr.write(`${index + 1}. ${option.label}${option.description ? `: ${option.description}` : ''}\n`);
+      });
+      while (true) {
+        const answer = (await prompt.question('Answer (q to cancel): ', { signal: controller.signal })).trim();
+        if (answer.toLowerCase() === 'q') return { action: 'reject' };
+        const optionIndex = /^\d+$/.test(answer) ? Number(answer) - 1 : -1;
+        const option = question.options?.[optionIndex];
+        if (option) {
+          answers[question.id] = {
+            type: 'option',
+            option_index: optionIndex,
+            label: option.label,
+            description: option.description ?? '',
+          };
+          break;
+        }
+        if (answer && question.allow_other !== false) {
+          answers[question.id] = { type: 'other', text: answer };
+          break;
+        }
+        process.stderr.write('Enter one of the numbered options or q to cancel.\n');
+      }
+    }
+    return { action: 'answer', answers };
+  } finally {
+    request.signal?.removeEventListener('abort', abortPrompt);
+    prompt.removeListener('SIGINT', abortPrompt);
+    prompt.removeListener('close', abortPrompt);
+    prompt.close();
+  }
 }
 
 export function registerAskCommand(program: Command): void {
@@ -89,6 +147,7 @@ export function registerAskCommand(program: Command): void {
     .option('--max-tokens <number>', 'Maximum completion tokens', parseInt)
     .option('--json', 'Output JSON summary')
     .action(async (promptParts: string[], opts: AskOptions, cmd: Command) => {
+      opts = cmd.optsWithGlobals<AskOptions>();
       const globals = cmd.optsWithGlobals<GlobalCliOptions>();
       const { client, connection } = await createClientFromOptions(globals);
 
@@ -104,7 +163,7 @@ export function registerAskCommand(program: Command): void {
           client.listModels(),
           client.getUserSettings().catch(() => null),
           client.getConfig().catch(() => null),
-          client.getSessionUser().catch(() => null),
+          client.getSessionUser(),
           client.listTools().catch(() => null),
           opts.chat ? client.getChat(opts.chat) : Promise.resolve(null),
         ]);
@@ -152,15 +211,21 @@ export function registerAskCommand(program: Command): void {
         tools: tools ?? undefined,
       });
 
-      const attachments: ChatAttachment[] = [];
+      const newAttachments: ChatAttachment[] = [];
       for (const f of opts.file ?? []) {
-        attachments.push(await resolveFileAttachment(client, f));
+        newAttachments.push(await resolveFileAttachment(client, f));
       }
       for (const k of opts.knowledge ?? []) {
-        attachments.push({ type: 'collection', id: k });
+        newAttachments.push({ type: 'collection', id: k });
       }
 
-      const params: ChatParams = {};
+      const attachments = Array.from(new Map([
+        ...(existingChatObj?.files ?? []),
+        ...(existingChatObj ? getActiveBranch(existingChatObj).flatMap((node) => node.files ?? []) : []),
+        ...newAttachments,
+      ].map((attachment) => [`${attachment.type}:${attachment.id}`, attachment])).values());
+
+      const params: ChatParams = { ...existingChatObj?.params };
       if (opts.temperature !== undefined && !Number.isNaN(opts.temperature)) {
         params.temperature = opts.temperature;
       }
@@ -214,13 +279,19 @@ export function registerAskCommand(program: Command): void {
             files: attachments,
           });
 
+      chatObj = {
+        ...chatObj,
+        models: [modelId],
+        files: attachments,
+        params: mergedParams,
+        system: opts.system ?? chatObj.system,
+      };
       const appended = appendUserAndAssistant(chatObj, prompt, modelId, {
         modelName: modelMeta?.name ?? modelId,
-        files: attachments,
+        files: newAttachments,
       });
       chatObj = appended.chat;
       const userNode = chatObj.history.messages[appended.userMessageId]!;
-
       const completionMessages = toCompletionMessages(
         getActiveBranch(chatObj),
         opts.system ?? chatObj.system ?? userSettings?.ui?.system ?? connection.defaultSystemPrompt,
@@ -230,194 +301,136 @@ export function registerAskCommand(program: Command): void {
       let reasoning = '';
       let usage: Record<string, number> | undefined;
       let sources: unknown[] | undefined;
-
-      if (needsServerLoop) {
-        const useTemporary = !shouldPersist && tempAllowed;
-        let printedLen = 0;
-
-        if (useTemporary) {
-          const result = await client.runTemporaryChatCompletion(
-            {
-              model: modelId,
-              messages: completionMessages,
-              id: appended.assistantMessageId,
-              user_message: userNode,
-              model_item: modelMeta,
-              params: mergedParams,
-              features: mergedFeatures,
-              files: attachments.length > 0 ? attachments : undefined,
-              tool_ids: mergedToolIds.length > 0 ? mergedToolIds : undefined,
-              filter_ids: defaults.filterIds.length > 0 ? defaults.filterIds : undefined,
-              skill_ids: defaults.skillIds.length > 0 ? defaults.skillIds : undefined,
-              terminal_id: defaults.terminalId,
-              variables: buildPromptVariables(sessionUser),
+      let printedLen = 0;
+      const printText = (text: string) => {
+        if (opts.stream && !opts.json && text.length > printedLen) {
+          process.stdout.write(text.slice(printedLen));
+          printedLen = text.length;
+        }
+      };
+      const handleStreamEvent = (event: StreamEvent) => {
+        switch (event.type) {
+          case 'delta':
+            content += event.content;
+            printText(content);
+            break;
+          case 'reasoning':
+            reasoning += event.content;
+            break;
+          case 'sources':
+            sources = event.sources;
+            break;
+          case 'usage':
+            usage = event.usage as Record<string, number>;
+            break;
+          case 'error':
+            throw new Error(event.message);
+        }
+      };
+      const readNode = (node: Pick<ChatMessageNode, 'content' | 'output' | 'error' | 'reasoning_content' | 'sources' | 'usage'>) => {
+        if (node.error) {
+          throw new Error(typeof node.error === 'object' ? node.error.content : 'Generation failed on the server.');
+        }
+        content = getMessageText(node);
+        reasoning = getMessageReasoning(node);
+        sources = node.sources;
+        usage = node.usage as Record<string, number> | undefined;
+        printText(content);
+      };
+      const controller = new AbortController();
+      let transientChatId: string | undefined;
+      let completionError: unknown;
+      let stopRequest: Promise<unknown> | undefined;
+      const stopTasks = () => {
+        if (chatId) stopRequest ??= client.stopChatTasks(chatId).catch(() => {});
+        return stopRequest;
+      };
+      const interrupt = () => {
+        controller.abort();
+        void stopTasks();
+      };
+      process.once('SIGINT', interrupt);
+      const payload = {
+        model: modelId,
+        messages: completionMessages,
+        id: appended.assistantMessageId,
+        user_message: userNode,
+        model_item: modelMeta,
+        params: mergedParams,
+        features: mergedFeatures,
+        files: attachments.length > 0 ? attachments : undefined,
+        tool_ids: mergedToolIds.length > 0 ? mergedToolIds : undefined,
+        filter_ids: defaults.filterIds.length > 0 ? defaults.filterIds : undefined,
+        skill_ids: defaults.skillIds.length > 0 ? defaults.skillIds : undefined,
+        terminal_id: defaults.terminalId,
+        variables: buildPromptVariables(sessionUser),
+      };
+      try {
+        if (!needsServerLoop) {
+          for await (const event of client.streamChatCompletion(payload, controller.signal)) handleStreamEvent(event);
+        } else if (!shouldPersist && tempAllowed) {
+          const result = await client.runTemporaryChatCompletion(payload, {
+            signal: controller.signal,
+            onToolCall: answerToolCall,
+            onNodeUpdate: (node) => {
+              printText(getMessageText({ content: node.content ?? '', output: node.output }));
             },
-            {
-              onNodeUpdate: (node) => {
-                const text = getMessageText({
-                  content: node.content ?? '',
-                  output: node.output,
-                });
-                if (opts.stream && !opts.json && text.length > printedLen) {
-                  process.stdout.write(text.slice(printedLen));
-                  printedLen = text.length;
-                }
-              },
-              onStreamEvent: (evt) => {
-                if (evt.type === 'delta') {
-                  content += evt.content;
-                  if (opts.stream && !opts.json) {
-                    process.stdout.write(evt.content);
-                  }
-                } else if (evt.type === 'reasoning') {
-                  reasoning += evt.content;
-                } else if (evt.type === 'sources') {
-                  sources = evt.sources;
-                } else if (evt.type === 'usage') {
-                  usage = evt.usage as Record<string, number>;
-                } else if (evt.type === 'error') {
-                  throw new Error(evt.message);
-                }
-              },
-            },
-          );
-
-          if (result.mode === 'socket') {
-            if (result.node.error && typeof result.node.error === 'object') {
-              throw new Error(result.node.error.content);
-            }
-            content = getMessageText({
-              content: result.node.content ?? '',
-              output: result.node.output,
-            });
-            reasoning = getMessageReasoning({
-              reasoning_content: result.node.reasoning_content,
-              output: result.node.output,
-            });
-            sources = result.node.sources;
-            usage = result.node.usage as Record<string, number> | undefined;
-            if (opts.stream && !opts.json && content.length > printedLen) {
-              process.stdout.write(content.slice(printedLen));
-            }
-          }
-          if (opts.stream && !opts.json) {
-            process.stdout.write('\n');
-          }
+            onStreamEvent: handleStreamEvent,
+          });
+          if (result.mode === 'socket') readNode({ ...result.node, content: result.node.content ?? '' });
         } else {
-          const isTempChat = !shouldPersist;
           if (!chatId) {
             const created = await client.createChat(chatObj);
             chatId = created.id;
+            if (!shouldPersist) transientChatId = chatId;
           }
-
-          const result = await client.runPersistedChatCompletion(
-            {
-              model: modelId,
-              messages: completionMessages,
-              chat_id: chatId,
-              id: appended.assistantMessageId,
-              user_message: userNode,
-              model_item: modelMeta,
-              session_id: `owcli-${crypto.randomUUID()}`,
-              params: mergedParams,
-              features: mergedFeatures,
-              files: attachments.length > 0 ? attachments : undefined,
-              tool_ids: mergedToolIds.length > 0 ? mergedToolIds : undefined,
-              filter_ids: defaults.filterIds.length > 0 ? defaults.filterIds : undefined,
-              skill_ids: defaults.skillIds.length > 0 ? defaults.skillIds : undefined,
-              terminal_id: defaults.terminalId,
-              variables: buildPromptVariables(sessionUser),
-              background_tasks: !opts.chat && shouldPersist ? { title_generation: true } : undefined,
+          const result = await client.runPersistedChatCompletion({
+            ...payload,
+            chat_id: chatId,
+            session_id: `owcli-${crypto.randomUUID()}`,
+            background_tasks: !opts.chat && shouldPersist ? { title_generation: true } : undefined,
+          }, {
+            signal: controller.signal,
+            onToolCall: answerToolCall,
+            onChatUpdate: (updated) => {
+              const node = updated.chat?.history?.messages?.[appended.assistantMessageId];
+              if (node) readNode(node);
             },
-            {
-              onChatUpdate: (updated) => {
-                const node = updated.chat?.history?.messages?.[appended.assistantMessageId];
-                if (!node) return;
-                const text = getMessageText(node);
-                if (opts.stream && !opts.json && text.length > printedLen) {
-                  process.stdout.write(text.slice(printedLen));
-                  printedLen = text.length;
-                }
-              },
-              onStreamEvent: (evt) => {
-                if (evt.type === 'delta') {
-                  content += evt.content;
-                  if (opts.stream && !opts.json) {
-                    process.stdout.write(evt.content);
-                  }
-                } else if (evt.type === 'reasoning') {
-                  reasoning += evt.content;
-                } else if (evt.type === 'sources') {
-                  sources = evt.sources;
-                } else if (evt.type === 'usage') {
-                  usage = evt.usage as Record<string, number>;
-                } else if (evt.type === 'error') {
-                  throw new Error(evt.message);
-                }
-              },
-            },
-          );
-
+            onStreamEvent: handleStreamEvent,
+          });
           if (result.mode === 'persisted') {
-            const msgNode = result.chat.chat?.history?.messages?.[appended.assistantMessageId];
-            if (msgNode) {
-              content = getMessageText(msgNode);
-              reasoning = getMessageReasoning(msgNode);
-              sources = msgNode.sources;
-              usage = msgNode.usage as Record<string, number> | undefined;
-              if (opts.stream && !opts.json && content.length > printedLen) {
-                process.stdout.write(content.slice(printedLen));
-              }
-            }
-            if (opts.stream && !opts.json) {
-              process.stdout.write('\n');
-            }
-          } else {
-            if (opts.stream && !opts.json) {
-              process.stdout.write('\n');
-            }
-            if (shouldPersist) {
-              chatObj = updateMessageNode(chatObj, appended.assistantMessageId, {
-                content,
-                reasoning_content: reasoning || undefined,
-                sources: sources as never,
-                usage,
-                done: true,
-              });
-              await client.updateChat(chatId, chatObj);
-            }
-          }
-
-          if (isTempChat && chatId) {
-            await client.deleteChat(chatId).catch(() => {});
-            chatId = undefined;
+            const node = result.chat.chat?.history?.messages?.[appended.assistantMessageId];
+            if (!node || node.done === false) throw new Error('The assistant response did not complete.');
+            readNode(node);
+          } else if (shouldPersist) {
+            chatObj = updateMessageNode(chatObj, appended.assistantMessageId, {
+              content,
+              reasoning_content: reasoning || undefined,
+              sources: sources as never,
+              usage,
+              done: true,
+            });
+            await client.updateChat(chatId, chatObj);
           }
         }
-      } else {
-        for await (const evt of client.streamChatCompletion({
-          model: modelId,
-          messages: completionMessages,
-          model_item: modelMeta,
-          params: mergedParams,
-          variables: buildPromptVariables(sessionUser),
-        })) {
-          if (evt.type === 'delta') {
-            content += evt.content;
-            if (opts.stream && !opts.json) {
-              process.stdout.write(evt.content);
-            }
-          } else if (evt.type === 'reasoning') {
-            reasoning += evt.content;
-          } else if (evt.type === 'sources') {
-            sources = evt.sources;
-          } else if (evt.type === 'usage') {
-            usage = evt.usage as Record<string, number>;
-          } else if (evt.type === 'error') {
-            throw new Error(evt.message);
+        if (opts.stream && !opts.json) process.stdout.write('\n');
+      } catch (error) {
+        completionError = error;
+        controller.abort();
+        await stopTasks();
+        throw error;
+      } finally {
+        process.removeListener('SIGINT', interrupt);
+        if (transientChatId) {
+          await stopTasks();
+          try {
+            await client.deleteChat(transientChatId);
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            const original = completionError instanceof Error ? `${completionError.message} ` : '';
+            throw new Error(`${original}Could not delete transient chat "${transientChatId}": ${detail}`);
           }
-        }
-        if (opts.stream && !opts.json) {
-          process.stdout.write('\n');
+          chatId = undefined;
         }
       }
 
