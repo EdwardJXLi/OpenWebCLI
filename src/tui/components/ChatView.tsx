@@ -289,6 +289,11 @@ export function ChatView({
   const [imagePreviews, setImagePreviews] = useState<Map<string, { image?: Omit<KittyImage, 'graphics'>; error?: string }>>(new Map());
   const imageRunsRef = useRef(new Map<string, ImageRenderRun>());
   const [spinnerIdx, setSpinnerIdx] = useState(0);
+  const markdownCacheRef = useRef<{
+    chatKey: string;
+    width: number;
+    entries: Map<string, { text: string; lines: ReturnType<typeof renderMarkdownLines> }>;
+  } | null>(null);
   const lastLoadedKeyRef = useRef<string>('');
   const onOpenUrlRef = useRef(onOpenUrl);
   onOpenUrlRef.current = onOpenUrl;
@@ -413,6 +418,13 @@ export function ChatView({
   }, [chatKey, messages.length]);
 
   const { renderedLines, messageRanges, sourceRanges } = useMemo(() => {
+    const cachedMarkdown = markdownCacheRef.current;
+    const previousMarkdown = cachedMarkdown?.chatKey === chatKey && cachedMarkdown.width === contentWidth
+      ? cachedMarkdown.entries
+      : undefined;
+    const nextMarkdown = new Map<string, { text: string; lines: ReturnType<typeof renderMarkdownLines> }>();
+    markdownCacheRef.current = { chatKey, width: contentWidth, entries: nextMarkdown };
+
     if (messages.length === 0) {
       const emptyLines: RenderedLine[] = isTemporary
         ? [
@@ -693,7 +705,11 @@ export function ChatView({
           });
         });
       } else if (displayText) {
-        const formattedLines = renderMarkdownLines(displayText, contentWidth);
+        const cached = previousMarkdown?.get(msg.id);
+        const formattedLines = cached?.text === displayText
+          ? cached.lines
+          : renderMarkdownLines(displayText, contentWidth);
+        nextMarkdown.set(msg.id, { text: displayText, lines: formattedLines });
         const bodyGutter = roleChalk.dim('  │ ');
         formattedLines.forEach((mdLine, lineIdx) => {
           const shiftedLinks =
@@ -808,6 +824,7 @@ export function ChatView({
 
     return { renderedLines: lines, messageRanges: ranges, sourceRanges };
   }, [
+    chatKey,
     messages,
     focused,
     safeMsgIdx,

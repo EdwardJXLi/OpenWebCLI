@@ -309,18 +309,99 @@ it('keeps the prompt unsent until temporary-chat policy loads', async () => {
 
 it('does not let a late chat response overwrite a new draft', async () => {
   const pending = Promise.withResolvers<ChatResponse>();
-  const { client } = mockClient({ getChat: () => pending.promise });
+  let signal: AbortSignal | undefined;
+  const { client } = mockClient({ getChat: (_id, nextSignal) => { signal = nextSignal; return pending.promise; } });
   const terminal = await renderApp(client);
   try {
     await terminal.input('\t');
     await terminal.input('\x1b[B');
     await terminal.input('\r');
     await terminal.input('\x0e');
+    assert.equal(signal?.aborted, true);
     terminal.clearOutput();
     pending.resolve(chatRecord('A'));
     await terminal.flush();
     assert.equal(terminal.output().includes('CHAT-A'), false);
     await send(terminal, 'New draft prompt');
+  } finally { terminal.close(); }
+});
+
+it('preserves the previous conversation and draft when loading another chat fails', async () => {
+  const pending = Promise.withResolvers<ChatResponse>();
+  const { client, requests } = mockClient({
+    listChats: async () => ['A', 'B'].map(id => ({ id, title: `CHAT-${id}`, created_at: 1, updated_at: 1 })),
+    getChat: async (id) => id === 'A' ? chatRecord(id) : pending.promise,
+  });
+  const terminal = await renderApp(client, 'A');
+  try {
+    await waitForTerminal(terminal, () => terminal.output().includes('CHAT-B'));
+    await terminal.flush();
+    await terminal.input('Unsent question');
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
+    await terminal.flush();
+    await terminal.flush();
+    pending.reject(new Error('Chat unavailable'));
+    await terminal.flush();
+    assert.ok(terminal.output().includes('Chat unavailable'));
+    await terminal.input('\x1b[Z');
+    await terminal.input('\r');
+    assert.equal(requests[0]?.chat_id, 'A');
+    assert.ok(requests[0]?.messages.some(message => message.content === 'Unsent question'));
+  } finally { terminal.close(); }
+});
+
+it('shows loading feedback immediately and keeps a prompt typed while switching chats', async () => {
+  const pending = Promise.withResolvers<ChatResponse>();
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Previous conversation', 'model');
+  const { client, requests } = mockClient({
+    listChats: async () => ['A', 'B'].map(id => ({ id, title: `CHAT-${id}`, created_at: 1, updated_at: 1 })),
+    getChat: async (id) => id === 'A' ? chatRecord(id, turn.chat) : pending.promise,
+  });
+  const terminal = await renderApp(client, 'A');
+  await waitForTerminal(terminal, () => terminal.output().includes('CHAT-B') && terminal.output().includes('Previous conversation'));
+  try {
+    await terminal.flush();
+    terminal.clearOutput();
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
+    await terminal.flush();
+    await terminal.flush();
+    assert.ok(terminal.output().includes('Loading chat...'), stripVTControlCharacters(terminal.output()));
+    assert.ok(terminal.output().includes('CHAT-B'));
+    const frame = stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-30).join('\n');
+    assert.equal(frame.includes('Previous conversation'), false);
+    await terminal.input('\x1b[Z');
+    await terminal.input('Next question');
+    await terminal.input('\r');
+    assert.equal(requests.length, 0);
+    pending.resolve(chatRecord('B'));
+    await terminal.flush();
+    await terminal.input('\r');
+    assert.ok(requests[0]?.messages.some(message => message.content === 'Next question'));
+  } finally { pending.resolve(chatRecord('B')); terminal.close(); }
+});
+
+it('cancels superseded chat loads and ignores their late responses', async () => {
+  const pending = new Map(['A', 'B'].map(id => [id, Promise.withResolvers<ChatResponse>()]));
+  const signals = new Map<string, AbortSignal | undefined>();
+  const { client } = mockClient({
+    listChats: async () => ['A', 'B'].map(id => ({ id, title: `CHAT-${id}`, created_at: 1, updated_at: 1 })),
+    getChat: (id, signal) => { signals.set(id, signal); return pending.get(id)!.promise; },
+  });
+  const terminal = await renderApp(client);
+  await waitForTerminal(terminal, () => terminal.output().includes('CHAT-B'));
+  try {
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 11 });
+    await terminal.flush();
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
+    await terminal.flush();
+    assert.equal(signals.get('A')?.aborted, true);
+    assert.equal(signals.get('B')?.aborted, false);
+    pending.get('B')!.resolve(chatRecord('B'));
+    await terminal.flush();
+    terminal.clearOutput();
+    pending.get('A')!.resolve(chatRecord('A'));
+    await terminal.flush();
+    assert.equal(terminal.output().includes('CHAT-A'), false);
   } finally { terminal.close(); }
 });
 

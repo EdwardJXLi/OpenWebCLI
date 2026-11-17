@@ -32,22 +32,28 @@ export function RagModal({
   const [tab, setTab] = useState<'upload' | 'files' | 'knowledge'>(initialTab);
   const [files, setFiles] = useState<FileItem[]>([]);
   const [knowledge, setKnowledge] = useState<KnowledgeItem[]>([]);
+  const [loadingFiles, setLoadingFiles] = useState(true);
+  const [loadingKnowledge, setLoadingKnowledge] = useState(true);
   const [idx, setIdx] = useState(0);
   const [uploadPath, setUploadPath] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const mountedRef = useRef(false);
 
   const loadData = async () => {
-    try {
-      const [fileList, kbList] = await Promise.all([
-        client.listFiles().catch(() => [] as FileItem[]),
-        client.listKnowledge().catch(() => [] as KnowledgeItem[]),
-      ]);
-      setFiles(fileList);
-      setKnowledge(kbList);
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Failed to load RAG resources');
-    }
+    setLoadingFiles(true);
+    setLoadingKnowledge(true);
+    await Promise.all([
+      client.listFiles().catch(() => [] as FileItem[]).then((items) => {
+        if (!mountedRef.current) return;
+        setFiles(items);
+        setLoadingFiles(false);
+      }),
+      client.listKnowledge().catch(() => [] as KnowledgeItem[]).then((items) => {
+        if (!mountedRef.current) return;
+        setKnowledge(items);
+        setLoadingKnowledge(false);
+      }),
+    ]);
   };
 
   useEffect(() => {
@@ -217,7 +223,7 @@ export function RagModal({
         <Box flexDirection="column" width={modalInner}>
           {knowledge.length === 0 ? (
             <Box width={modalInner} height={1} flexShrink={0}>
-              <Text dimColor wrap="truncate-end">No knowledge bases available</Text>
+              <Text dimColor wrap="truncate-end">{loadingKnowledge ? 'Loading knowledge bases...' : 'No knowledge bases available'}</Text>
             </Box>
           ) : (
             knowledge.slice(start, start + maxRows).map((k, i) => {
@@ -245,7 +251,7 @@ export function RagModal({
         <Box flexDirection="column" width={modalInner}>
           {files.length === 0 ? (
             <Box width={modalInner} height={1} flexShrink={0}>
-              <Text dimColor wrap="truncate-end">No uploaded files</Text>
+              <Text dimColor wrap="truncate-end">{loadingFiles ? 'Loading files...' : 'No uploaded files'}</Text>
             </Box>
           ) : (
             files.slice(start, start + maxRows).map((f, i) => {

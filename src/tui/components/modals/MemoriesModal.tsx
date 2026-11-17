@@ -24,6 +24,7 @@ export function MemoriesModal({
   onClose,
 }: MemoriesModalProps): React.JSX.Element {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [idx, setIdx] = useState(0);
   const [mode, setMode] = useState<'list' | 'add' | 'edit'>('list');
   const [draft, setDraft] = useState('');
@@ -34,6 +35,8 @@ export function MemoriesModal({
       setMemories(await client.listMemories());
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Failed to load memories');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -136,7 +139,7 @@ export function MemoriesModal({
       {mode === 'list' ? (
         memories.length === 0 ? (
           <Box width={modalInner} height={1} flexShrink={0}>
-            <Text dimColor wrap="truncate-end">No saved memories. Press "a" to add one.</Text>
+            <Text dimColor wrap="truncate-end">{loading ? 'Loading memories...' : 'No saved memories. Press "a" to add one.'}</Text>
           </Box>
         ) : (
           memories.slice(start, start + maxRows).map((m, i) => {

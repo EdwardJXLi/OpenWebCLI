@@ -26,6 +26,7 @@ export function PromptsModal({
   onClose,
 }: PromptsModalProps): React.JSX.Element {
   const [prompts, setPrompts] = useState<PromptItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [idx, setIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +37,8 @@ export function PromptsModal({
         setPrompts(await client.listPrompts());
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load prompts');
+      } finally {
+        setLoading(false);
       }
     })();
   }, [client]);
@@ -132,7 +135,7 @@ export function PromptsModal({
         </Box>
       ) : filtered.length === 0 ? (
         <Box width={modalInner} height={1} flexShrink={0}>
-          <Text dimColor wrap="truncate-end">No prompt templates found</Text>
+          <Text dimColor wrap="truncate-end">{loading ? 'Loading prompts...' : 'No prompt templates found'}</Text>
         </Box>
       ) : (
         visible.map((p, i) => {

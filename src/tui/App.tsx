@@ -159,6 +159,7 @@ export function App({
   const [isReady, setIsReady] = useState(false);
   const [initializationError, setInitializationError] = useState<string | null>(null);
   const [isLoadingChat, setIsLoadingChat] = useState(false);
+  const [pendingChat, setPendingChat] = useState<{ id: string; title: string } | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null);
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
@@ -217,6 +218,7 @@ export function App({
   const imagePasteSeqRef = useRef(0);
   const deletingChatIdsRef = useRef(new Set<string>());
   const chatLoadingRef = useRef(false);
+  const chatLoadControllerRef = useRef<AbortController | null>(null);
   const readyRef = useRef(false);
   const sidebarRequestRef = useRef(0);
   const refreshSidebarRef = useRef<() => Promise<void>>(async () => {});
@@ -625,6 +627,7 @@ export function App({
     draftSeqRef.current += 1;
     sidebarRequestRef.current += 1;
     generationRunIdRef.current += 1;
+    chatLoadControllerRef.current?.abort();
     abortRef.current?.abort();
     const chatId = activeChatIdRef.current ?? temporaryChatIdRef.current;
     if (streamingRef.current && chatId) void client.stopChatTasks(chatId).catch(() => {});
@@ -650,12 +653,21 @@ export function App({
         return;
       }
       abortActiveGeneration();
+      chatLoadControllerRef.current?.abort();
+      const controller = new AbortController();
+      chatLoadControllerRef.current = controller;
       draftSeqRef.current += 1;
       const session = ++chatSessionRef.current;
+      const previousDraft = composerValueRef.current;
       chatLoadingRef.current = true;
       setIsLoadingChat(true);
+      const title = [...rootChats, ...pinnedChats, ...archivedChats, ...Object.values(folderChats).flat()]
+        .find(chat => chat.id === chatId)?.title ?? 'Chat';
+      setPendingChat({ id: chatId, title });
+      setComposerValue('');
+      setSlashCompletion(null);
       try {
-        const res = await client.getChat(chatId);
+        const res = await client.getChat(chatId, controller.signal);
         if (session !== chatSessionRef.current) return;
         void client.markChatRead(res.id).catch(() => {});
         const normalized = normalizeChatObject(res.chat);
@@ -675,8 +687,6 @@ export function App({
         renamedTitleRef.current = null;
         setActiveChatId(res.id);
         setAttachments(getChatAttachments(normalized));
-        setComposerValue('');
-        setSlashCompletion(null);
         setActiveFolderId(resolvedFolderId);
         setIsTemporary(false);
         temporaryChatIdRef.current = undefined;
@@ -707,11 +717,16 @@ export function App({
         );
         setFocus('composer');
       } catch (err) {
-        if (session === chatSessionRef.current) flashNotice(err instanceof Error ? err.message : 'Failed to load chat');
+        if (session === chatSessionRef.current) {
+          setComposerValue(current => current || previousDraft);
+          flashNotice(err instanceof Error ? err.message : 'Failed to load chat');
+        }
       } finally {
         if (session === chatSessionRef.current) {
           chatLoadingRef.current = false;
           setIsLoadingChat(false);
+          setPendingChat(null);
+          chatLoadControllerRef.current = null;
         }
       }
     },
@@ -719,6 +734,9 @@ export function App({
       client,
       flashNotice,
       folderChats,
+      rootChats,
+      pinnedChats,
+      archivedChats,
       folders,
       selectedModelId,
       connection.defaultModel,
@@ -737,10 +755,13 @@ export function App({
     (folderId?: string, explicitTemporary?: boolean) => {
       if (!canNavigate()) return;
       abortActiveGeneration();
+      chatLoadControllerRef.current?.abort();
+      chatLoadControllerRef.current = null;
       chatSessionRef.current += 1;
       renamedTitleRef.current = null;
       chatLoadingRef.current = false;
       setIsLoadingChat(false);
+      setPendingChat(null);
       setComposerValue('');
       setSlashCompletion(null);
       const reqSeq = ++draftSeqRef.current;
@@ -1922,7 +1943,7 @@ export function App({
         profileName={connection.profileName}
         userName={user?.name}
         modelId={selectedModelId}
-        chatTitle={chatObj.title}
+        chatTitle={pendingChat?.title ?? chatObj.title}
         folderName={activeFolderName}
         isTemporary={isTemporary}
         features={features}
@@ -2144,7 +2165,7 @@ export function App({
                 archivedChats={archivedChats}
                 folders={folders}
                 folderChats={folderChats}
-                activeChatId={activeChatId}
+                activeChatId={pendingChat?.id ?? activeChatId}
                 filter={sidebarFilter}
                 searchQuery={sidebarSearch}
                 focused={focus === 'sidebar'}
@@ -2211,7 +2232,7 @@ export function App({
                 }
                 onForkChat={(id) =>
                   runAction(() => client.forkChat(id).then(async (forked) => {
-                    await refreshSidebarRef.current();
+                    void refreshSidebarRef.current();
                     await loadChat(forked.id);
                   }))
                 }
@@ -2257,7 +2278,18 @@ export function App({
               />
             )}
 
-            <ChatView
+            {pendingChat || (!isReady && !initializationError) ? (
+              <Box
+                flexDirection="column"
+                width={chatWidth}
+                height={bodyHeight}
+                borderStyle="single"
+                borderColor={focus === 'chat' ? 'cyan' : 'gray'}
+                paddingX={1}
+              >
+                <Text color="cyan">{isReady ? 'Loading chat...' : 'Connecting...'}</Text>
+              </Box>
+            ) : <ChatView
               chatKey={activeChatId ?? (isTemporary ? 'temp' : 'draft')}
               chat={chatObj}
               messages={activeBranch}
@@ -2325,7 +2357,7 @@ export function App({
                   flashNotice(ok ? `Opened ${url}` : `Could not open ${url}`);
                 });
               }}
-            />
+            />}
           </Box>
 
           <Composer

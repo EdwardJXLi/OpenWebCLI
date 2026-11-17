@@ -1,18 +1,52 @@
-import { it } from 'node:test';
+import { it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { Text } from 'ink';
+import { marked } from 'marked';
 import { FeaturesToolsModal } from '../src/tui/components/modals/FeaturesToolsModal.js';
 import { RagModal } from '../src/tui/components/modals/RagModal.js';
 import { ChatView } from '../src/tui/components/ChatView.js';
 import { appendUserAndAssistant, createEmptyChat, createRegenerateBranch, getActiveBranch } from '../src/api/chatTree.js';
 import { OpenWebUIClient } from '../src/api/client.js';
-import type { ChatAttachment } from '../src/api/types.js';
+import type { ChatAttachment, FileItem, KnowledgeItem } from '../src/api/types.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import { renderTerminal } from './terminal.js';
 import { clipboardPng, withClipboardHelpers, writeClipboardHelper } from './clipboard.js';
+
+it('reuses unchanged markdown during navigation and streaming, and refreshes it after resizing', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
+  turn.chat.history.messages[turn.assistantMessageId]!.content = '**First answer**';
+  const props = {
+    chatKey: 'markdown-cache', chat: turn.chat, messages: getActiveBranch(turn.chat),
+    isStreaming: false, focused: true, width: 80, height: 20,
+    onEditUserMessage: () => {}, onRegenerateMessage: () => {},
+    onSwitchBranch: () => {}, onCopyMessage: () => {},
+  };
+  const lexer = mock.method(marked, 'lexer');
+  const terminal = await renderTerminal(React.createElement(ChatView, props));
+  try {
+    assert.equal(lexer.mock.callCount(), 2);
+    await terminal.input('\x1b[A');
+    await terminal.rerender(React.createElement(ChatView, { ...props, focused: false }));
+    assert.equal(lexer.mock.callCount(), 2);
+
+    const messages = props.messages.map((message) => message.id === turn.assistantMessageId
+      ? { ...message, content: '**Updated answer**' }
+      : message);
+    terminal.clearOutput();
+    await terminal.rerender(React.createElement(ChatView, { ...props, messages, isStreaming: true }));
+    assert.equal(lexer.mock.callCount(), 3);
+    assert.ok(stripVTControlCharacters(terminal.output()).includes('Updated answer'));
+
+    await terminal.rerender(React.createElement(ChatView, { ...props, messages, width: 50 }));
+    assert.equal(lexer.mock.callCount(), 5);
+  } finally {
+    terminal.close();
+    lexer.mock.restore();
+  }
+});
 
 it('copies only the clicked block contents after resizing and leaves dragging available', async () => {
   const contents = ['  日本 **literal**  \n\n' + 'long content '.repeat(5), '# Markdown\n\n- item'];
@@ -463,6 +497,34 @@ it('ignores mouse branch changes while streaming and permits them after completi
     terminal.close();
   }
 });
+
+for (const tab of ['files', 'knowledge'] as const) {
+  it(`shows ${tab} without waiting for the other attachment list`, async () => {
+    const files = Promise.withResolvers<FileItem[]>();
+    const knowledge = Promise.withResolvers<KnowledgeItem[]>();
+    const client = new OpenWebUIClient({ url: 'https://example.invalid' });
+    Object.assign(client, { listFiles: () => files.promise, listKnowledge: () => knowledge.promise });
+    const attached: ChatAttachment[] = [];
+    const terminal = await renderTerminal(React.createElement(RagModal, {
+      client, attachments: [], initialTab: tab, width: 76, height: 20,
+      onToggleAttachment: attachment => { attached.push(attachment); }, onClose: () => {},
+    }));
+    try {
+      assert.ok(terminal.output().includes(tab === 'files' ? 'Loading files...' : 'Loading knowledge bases...'));
+      terminal.clearOutput();
+      if (tab === 'files') files.resolve([{ id: 'file', filename: 'Ready file' }]);
+      else knowledge.resolve([{ id: 'knowledge', name: 'Ready knowledge' }]);
+      await terminal.flush();
+      assert.ok(terminal.output().includes(tab === 'files' ? 'Ready file' : 'Ready knowledge'));
+      await terminal.input('\r');
+      assert.equal(attached[0]?.id, tab === 'files' ? 'file' : 'knowledge');
+    } finally {
+      terminal.close();
+      files.resolve([]);
+      knowledge.resolve([]);
+    }
+  });
+}
 
 it('does not attach an upload after its RAG modal is closed', async () => {
   let finishProcessing!: () => void;
