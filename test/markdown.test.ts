@@ -9,6 +9,9 @@ import {
   renderMarkdownLines,
   slicePlainColumns,
   wrapDisplayWidth,
+  wrapAnsiLines,
+  displayWidth,
+  extractLineLinkSpans,
 } from '../src/tui/utils/markdown.js';
 import {
   extractSelectedText,
@@ -97,6 +100,38 @@ describe('markdown renderer', () => {
       const closes = (line.text.match(/\x1b\]8;;\x07/g) ?? []).length;
       assert.equal(opens, closes);
     }
+  });
+
+  it('wraps styled Unicode text without losing text, styles, or hyperlink targets', () => {
+    const label = 'A😀日本B'.repeat(5);
+    const url = 'https://example.com/long/path';
+    const lines = wrapAnsiLines(`\x1b[1;31m\x1b]8;;${url}\x07${label}\x1b]8;;\x07\x1b[0m`, 7);
+    assert.equal(lines.map((line) => slicePlainColumns(line, 0, Infinity)).join(''), label);
+    for (const line of lines) {
+      assert.ok(displayWidth(line) <= 7);
+      assert.equal(line.isWellFormed(), true);
+      assert.ok(line.includes('\x1b[31m') || line.includes('\x1b[1;31m'));
+      assert.ok(extractLineLinkSpans(line).every((span) => span.url === url));
+      assert.equal((line.match(/\x1b\]8;;https:[^\x07]*\x07/g) ?? []).length,
+        (line.match(/\x1b\]8;;\x07/g) ?? []).length);
+    }
+  });
+
+  it('keeps long links, headings, tables, and Unicode words accessible at narrow widths', () => {
+    const samples = [
+      'Visit [details](https://example.com/some/really/long/path/with/an/important/suffix).',
+      '# ' + 'long heading '.repeat(8),
+      '| item | description |\n|---|---|\n| abc | ' + 'x'.repeat(80) + ' |',
+      '**' + '😀日本'.repeat(20) + '**',
+    ];
+    for (const sample of samples) {
+      const lines = renderMarkdownLines(sample, 30);
+      assert.ok(lines.length > 1);
+      assert.ok(lines.every((line) => displayWidth(line.text) <= 30), sample);
+      assert.ok(lines.every((line) => line.text.isWellFormed()), sample);
+    }
+    const table = renderMarkdown('| item | description |\n|---|---|\n| abc | ' + 'x'.repeat(80) + ' |', 30);
+    assert.equal((table.match(/x/g) ?? []).length, 80);
   });
 
   it('validates external URLs and hit-tests ChatView click coordinates', () => {

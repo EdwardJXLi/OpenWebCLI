@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { displayWidth } from '../src/tui/utils/markdown.js';
 import {
   clampScrollTop,
   computeVisualLines,
@@ -54,6 +55,16 @@ describe('multiline layout helpers', () => {
     const text = 'a😀b';
     assert.equal(nextCodePointOffset(text, 1), 3);
     assert.equal(prevCodePointOffset(text, 3), 1);
+  });
+
+  it('wraps and maps Unicode terminal columns without splitting surrogate pairs', () => {
+    const text = 'A😀日本B';
+    const lines = computeVisualLines(text, 5);
+    assert.deepEqual(lines.map((line) => line.text), ['A😀日', '本B']);
+    assert.ok(lines.every((line) => displayWidth(line.text) <= 5));
+    assert.deepEqual(locateCursor(lines, 3), { row: 0, col: 3, logicalLine: 0 });
+    assert.equal(offsetAtVisualPosition(lines, 0, 2), 1);
+    assert.equal(offsetAtVisualPosition(lines, 0, 3), 3);
   });
 
   it('clamps viewport scrollTop to keep cursor visible', () => {

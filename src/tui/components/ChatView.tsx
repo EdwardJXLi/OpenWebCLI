@@ -18,6 +18,7 @@ import {
   renderMarkdownLines,
   slicePlainColumns,
   wrapDisplayWidth,
+  wrapAnsiLines,
   wrapOsc8,
   type MarkdownLinkSpan,
 } from '../utils/markdown.js';
@@ -472,14 +473,16 @@ export function ChatView({
               `  │ ${' '.repeat(detail.label.length + 1)}`,
             );
             detail.text.split('\n').forEach((detailLine, lineIdx) => {
-              lines.push({
-                key: `${msg.id}:tool-${tcIdx}-${detail.label}-${lineIdx}`,
-                msgIdx: idx,
-                gutterCols: 4,
-                ansi:
-                  lineIdx === 0
-                    ? `${chalk.magenta.dim('  │ ')}${chalk.magenta(detail.label)} ${detailLine}`
-                    : `${continuation}${detailLine}`,
+              const prefix = lineIdx === 0
+                ? `${chalk.magenta.dim('  │ ')}${chalk.magenta(detail.label)} `
+                : continuation;
+              wrapAnsiLines(detailLine, Math.max(2, innerWidth - displayWidth(prefix))).forEach((chunk, chunkIdx) => {
+                lines.push({
+                  key: `${msg.id}:tool-${tcIdx}-${detail.label}-${lineIdx}-${chunkIdx}`,
+                  msgIdx: idx,
+                  gutterCols: 4,
+                  ansi: `${chunkIdx === 0 ? prefix : continuation}${chunk}`,
+                });
               });
             });
           });
@@ -506,11 +509,13 @@ export function ChatView({
             ansi: chalk.yellow.dim('  ┌─ thinking'),
           });
           reasoningText.split('\n').forEach((rLine, rIdx) => {
-            lines.push({
-              key: `${msg.id}:think-${rIdx}`,
-              msgIdx: idx,
-              gutterCols: 4,
-              ansi: `${chalk.yellow.dim('  │ ')}${chalk.dim.italic(rLine)}`,
+            wrapAnsiLines(chalk.dim.italic(rLine), innerWidth - 4).forEach((chunk, chunkIdx) => {
+              lines.push({
+                key: `${msg.id}:think-${rIdx}-${chunkIdx}`,
+                msgIdx: idx,
+                gutterCols: 4,
+                ansi: `${chalk.yellow.dim('  │ ')}${chunk}`,
+              });
             });
           });
           lines.push({
@@ -856,7 +861,7 @@ export function ChatView({
         setSelection(null);
         if (drag.pressLocalY >= 1 && drag.pressLocalY <= visLen) {
           const clickedLine = visibleLinesRef.current[drag.pressLocalY - 1];
-          if (clickedLine?.branchNav) {
+          if (clickedLine?.branchNav && !isStreaming) {
             const nav = clickedLine.branchNav;
             const col = drag.pressLocalX - 2;
             if (col >= nav.startCol && col < nav.endCol) {

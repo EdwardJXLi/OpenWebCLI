@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { OpenWebUIClient } from '../../../api/client.js';
 import type { ChatAttachment, FileItem, KnowledgeItem } from '../../../api/types.js';
@@ -35,6 +35,7 @@ export function RagModal({
   const [idx, setIdx] = useState(0);
   const [uploadPath, setUploadPath] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const mountedRef = useRef(false);
 
   const loadData = async () => {
     try {
@@ -50,7 +51,9 @@ export function RagModal({
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadData();
+    return () => { mountedRef.current = false; };
   }, []);
 
   const isAttached = (type: 'file' | 'collection', id: string) =>
@@ -174,6 +177,7 @@ export function RagModal({
       setStatusMsg('Uploading and indexing file...');
       const uploaded = await client.uploadFile(trimmed);
       await client.waitForFileProcessed(uploaded.id);
+      if (!mountedRef.current) return;
       onToggleAttachment({
         type: 'file',
         id: uploaded.id,

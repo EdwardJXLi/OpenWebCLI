@@ -1496,7 +1496,7 @@ export function App({
       if (mouseEvt.action === 'press' && mouseEvt.button === 0) {
         if (mouseEvt.y >= 1 && mouseEvt.y <= statusHeight) {
           const innerWidth = Math.max(20, columns - 4);
-          const rightBudget = Math.min(Math.floor(innerWidth * 0.42), 46);
+          const rightBudget = Math.min(Math.floor(innerWidth * 0.48), 60);
           const rightStartX = columns - 2 - rightBudget + 1;
           const modelLabel = selectedModelId ?? '(no model)';
           const modelStart = 13;

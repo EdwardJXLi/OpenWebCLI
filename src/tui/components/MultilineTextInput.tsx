@@ -6,6 +6,7 @@ import {
 } from '../utils/clipboard.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
 import { useMouse } from '../utils/useMouse.js';
+import { displayWidth } from '../utils/markdown.js';
 import {
   clampScrollTop,
   computeVisualLines,
@@ -36,8 +37,8 @@ function selectionColumns(
     return { start: 0, end: 0 };
   }
   return {
-    start: Array.from(line.text.slice(0, relativeStart)).length,
-    end: Array.from(line.text.slice(0, relativeEnd)).length,
+    start: displayWidth(line.text.slice(0, relativeStart)),
+    end: displayWidth(line.text.slice(0, relativeEnd)),
   };
 }
 
@@ -51,17 +52,20 @@ function renderContent(
     return [' '];
   }
   const chars = Array.from(text);
-  const total = cursorCol === null ? chars.length : Math.max(chars.length, cursorCol + 1);
+  const columns = [0];
+  for (const ch of chars) columns.push(columns.at(-1)! + displayWidth(ch));
+  const cursorIndex = cursorCol === null ? -1 : columns.findIndex((col) => col === cursorCol);
+  const total = cursorIndex === chars.length ? chars.length + 1 : chars.length;
   const nodes: React.ReactNode[] = [];
   let index = 0;
   while (index < total) {
-    const isCursor = cursorCol === index;
-    const isSelected = index >= selectionStart && index < selectionEnd;
+    const isCursor = cursorIndex === index;
+    const isSelected = columns[index]! >= selectionStart && columns[index]! < selectionEnd;
     let end = index + 1;
     if (!isCursor) {
       while (end < total) {
-        const nextCursor = cursorCol === end;
-        const nextSelected = end >= selectionStart && end < selectionEnd;
+        const nextCursor = cursorIndex === end;
+        const nextSelected = columns[end]! >= selectionStart && columns[end]! < selectionEnd;
         if (nextCursor || nextSelected !== isSelected) {
           break;
         }

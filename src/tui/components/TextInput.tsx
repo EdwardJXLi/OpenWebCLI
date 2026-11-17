@@ -6,6 +6,8 @@ import {
 } from '../utils/clipboard.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
 import { useMouse } from '../utils/useMouse.js';
+import { displayWidth } from '../utils/markdown.js';
+import { nextCodePointOffset, prevCodePointOffset, textOffsetAtColumn } from '../utils/multiline.js';
 
 export interface TextSelectionRange {
   anchor: number;
@@ -34,36 +36,36 @@ export function normalizeTextSelection(sel: TextSelectionRange): {
 }
 
 export function computeInputViewWindow(
-  textLength: number,
+  text: string,
   cursorOffset: number,
   maxWidth?: number,
   focused = true,
   prevViewStart = 0,
 ): InputViewWindow {
+  const textLength = text.length;
   if (textLength === 0) {
     return { viewStart: 0, viewEnd: 0 };
   }
   if (!focused) {
-    const viewEnd =
-      maxWidth && maxWidth > 2 && textLength > maxWidth ? maxWidth - 1 : textLength;
+    const viewEnd = maxWidth && displayWidth(text) > maxWidth
+      ? textOffsetAtColumn(text, Math.max(0, maxWidth - 1)) : textLength;
     return { viewStart: 0, viewEnd };
   }
-  if (!maxWidth || maxWidth <= 2 || textLength < maxWidth) {
+  const clampedCursor = Math.max(0, Math.min(textLength, cursorOffset));
+  const cursorWidth = displayWidth(text.slice(clampedCursor, nextCodePointOffset(text, clampedCursor))) || 1;
+  if (!maxWidth || displayWidth(text) + (clampedCursor === textLength ? 1 : 0) <= maxWidth) {
     return { viewStart: 0, viewEnd: textLength };
   }
 
-  const windowSize = maxWidth - 1;
-  const clampedCursor = Math.max(0, Math.min(textLength, cursorOffset));
-  const maxViewStart = Math.max(0, textLength - windowSize + 1);
-  let viewStart = Math.max(0, Math.min(prevViewStart, maxViewStart));
-
-  if (clampedCursor < viewStart) {
-    viewStart = clampedCursor;
-  } else if (clampedCursor >= viewStart + windowSize) {
-    viewStart = clampedCursor - windowSize + 1;
+  let viewStart = textOffsetAtColumn(text, displayWidth(text.slice(0, Math.min(prevViewStart, clampedCursor))));
+  if (displayWidth(text.slice(viewStart, clampedCursor)) + cursorWidth > maxWidth) {
+    const startColumn = displayWidth(text.slice(0, clampedCursor)) + cursorWidth - maxWidth;
+    viewStart = textOffsetAtColumn(text, startColumn);
+    if (displayWidth(text.slice(0, viewStart)) < startColumn) {
+      viewStart = nextCodePointOffset(text, viewStart);
+    }
   }
-
-  const viewEnd = Math.min(textLength, viewStart + windowSize);
+  const viewEnd = viewStart + textOffsetAtColumn(text.slice(viewStart), maxWidth);
   return { viewStart, viewEnd };
 }
 
@@ -84,11 +86,11 @@ export function resolveMouseTextOffset(
   rect: InputRect,
   mouseX: number,
   viewStart: number,
-  textLength: number,
+  text: string,
 ): number {
   const localX = mouseX - (rect.x + 1);
   const clampedLocalX = Math.max(0, Math.min(rect.width, localX));
-  return Math.max(0, Math.min(textLength, viewStart + clampedLocalX));
+  return viewStart + textOffsetAtColumn(text.slice(viewStart), clampedLocalX);
 }
 
 export function resolveMouseTextSelection(
@@ -96,9 +98,9 @@ export function resolveMouseTextSelection(
   anchorOffset: number,
   focusMouseX: number,
   viewStart: number,
-  textLength: number,
+  text: string,
 ): TextSelectionRange {
-  const focus = resolveMouseTextOffset(rect, focusMouseX, viewStart, textLength);
+  const focus = resolveMouseTextOffset(rect, focusMouseX, viewStart, text);
   return { anchor: anchorOffset, focus };
 }
 
@@ -204,6 +206,13 @@ export function TextInput({
     };
   }, []);
 
+  const mouseOffset = (rect: InputRect, mouseX: number, viewStart: number) => {
+    const text = valueRef.current;
+    const visible = maskRef.current ? maskRef.current.repeat(text.length) : text;
+    const offset = resolveMouseTextOffset(rect, mouseX, viewStart, visible);
+    return offset > 0 && (text.codePointAt(offset - 1) ?? 0) > 0xffff ? offset - 1 : offset;
+  };
+
   useMouse((evt) => {
     if (evt.action === 'press' && evt.button === 0) {
       if (!boxRef.current) {
@@ -218,12 +227,7 @@ export function TextInput({
         return;
       }
       const currentViewStart = viewStartRef.current;
-      const offset = resolveMouseTextOffset(
-        rect,
-        evt.x,
-        currentViewStart,
-        valueRef.current.length,
-      );
+      const offset = mouseOffset(rect, evt.x, currentViewStart);
       dragRef.current = {
         anchor: offset,
         focus: offset,
@@ -245,13 +249,7 @@ export function TextInput({
       }
       const rect = boxRef.current ? measureElement(boxRef.current) : drag.rect;
       drag.rect = rect;
-      const nextSel = resolveMouseTextSelection(
-        rect,
-        drag.anchor,
-        evt.x,
-        drag.viewStart,
-        valueRef.current.length,
-      );
+      const nextSel = { anchor: drag.anchor, focus: mouseOffset(rect, evt.x, drag.viewStart) };
       if (nextSel.focus !== drag.focus) {
         drag.focus = nextSel.focus;
         if (nextSel.focus !== drag.anchor) {
@@ -274,13 +272,7 @@ export function TextInput({
       }
       dragRef.current = null;
       const rect = boxRef.current ? measureElement(boxRef.current) : drag.rect;
-      const nextSel = resolveMouseTextSelection(
-        rect,
-        drag.anchor,
-        evt.x,
-        drag.viewStart,
-        valueRef.current.length,
-      );
+      const nextSel = { anchor: drag.anchor, focus: mouseOffset(rect, evt.x, drag.viewStart) };
       setCursorOffset(nextSel.focus);
       setSelection(null);
       if (drag.dragged && !maskRef.current) {
@@ -340,7 +332,7 @@ export function TextInput({
       if (key.leftArrow) {
         if (key.shift) {
           const anchor = selectionRef.current?.anchor ?? cursorOffset;
-          const nextFocus = Math.max(0, cursorOffset - 1);
+          const nextFocus = prevCodePointOffset(value, cursorOffset);
           setCursorOffset(nextFocus);
           setSelection(nextFocus === anchor ? null : { anchor, focus: nextFocus });
         } else if (selectionRef.current !== null) {
@@ -348,7 +340,7 @@ export function TextInput({
           setSelection(null);
           setCursorOffset(start);
         } else {
-          setCursorOffset((pos) => Math.max(0, pos - 1));
+          setCursorOffset((pos) => prevCodePointOffset(value, pos));
         }
         return;
       }
@@ -356,7 +348,7 @@ export function TextInput({
       if (key.rightArrow) {
         if (key.shift) {
           const anchor = selectionRef.current?.anchor ?? cursorOffset;
-          const nextFocus = Math.min(value.length, cursorOffset + 1);
+          const nextFocus = nextCodePointOffset(value, cursorOffset);
           setCursorOffset(nextFocus);
           setSelection(nextFocus === anchor ? null : { anchor, focus: nextFocus });
         } else if (selectionRef.current !== null) {
@@ -364,7 +356,7 @@ export function TextInput({
           setSelection(null);
           setCursorOffset(end);
         } else {
-          setCursorOffset((pos) => Math.min(value.length, pos + 1));
+          setCursorOffset((pos) => nextCodePointOffset(value, pos));
         }
         return;
       }
@@ -426,11 +418,13 @@ export function TextInput({
           }
           setSelection(null);
         }
-        if (cursorOffset > 0) {
-          const next = value.slice(0, cursorOffset - 1) + value.slice(cursorOffset);
+        const start = key.backspace ? prevCodePointOffset(value, cursorOffset) : cursorOffset;
+        const end = key.backspace ? cursorOffset : nextCodePointOffset(value, cursorOffset);
+        if (end > start) {
+          const next = value.slice(0, start) + value.slice(end);
           lastInternalValueRef.current = next;
           onChange(next);
-          setCursorOffset((pos) => Math.max(0, pos - 1));
+          setCursorOffset(start);
         }
         return;
       }
@@ -468,8 +462,8 @@ export function TextInput({
   if (!displayed) {
     viewStartRef.current = 0;
     const shownPlaceholder =
-      effectiveMaxWidth && effectiveMaxWidth > 2 && placeholder.length > effectiveMaxWidth
-        ? `${placeholder.slice(0, effectiveMaxWidth - 1)}…`
+      effectiveMaxWidth && displayWidth(placeholder) > effectiveMaxWidth
+        ? `${placeholder.slice(0, textOffsetAtColumn(placeholder, effectiveMaxWidth - 1))}…`
         : placeholder;
     if (!focus) {
       return (
@@ -495,8 +489,8 @@ export function TextInput({
   if (!focus && selection === null) {
     viewStartRef.current = 0;
     const shown =
-      effectiveMaxWidth && effectiveMaxWidth > 2 && displayed.length > effectiveMaxWidth
-        ? `${displayed.slice(0, effectiveMaxWidth - 1)}…`
+      effectiveMaxWidth && displayWidth(displayed) > effectiveMaxWidth
+        ? `${displayed.slice(0, textOffsetAtColumn(displayed, effectiveMaxWidth - 1))}…`
         : displayed;
     return (
       <Box ref={boxRef} flexGrow={1} height={1}>
@@ -506,7 +500,7 @@ export function TextInput({
   }
 
   const { viewStart, viewEnd } = computeInputViewWindow(
-    displayed.length,
+    displayed,
     cursorOffset,
     effectiveMaxWidth,
     focus || selection !== null,
@@ -526,7 +520,7 @@ export function TextInput({
   while (i < sliced.length) {
     const isCur = focus && i === localCursor;
     const isSel = hasSel && i >= localSelStart && i < localSelEnd;
-    let j = i + 1;
+    let j = nextCodePointOffset(sliced, i);
     if (!isCur) {
       while (j < sliced.length) {
         const nextCur = focus && j === localCursor;
@@ -534,7 +528,7 @@ export function TextInput({
         if (nextCur || nextSel !== isSel) {
           break;
         }
-        j++;
+        j = nextCodePointOffset(sliced, j);
       }
     }
     const chunk = sliced.slice(i, j);

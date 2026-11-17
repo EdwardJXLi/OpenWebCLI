@@ -173,59 +173,43 @@ export function FeaturesToolsModal({
   });
 
   const modalInner = Math.max(20, width - 4);
-  const overheadRows = (selectedModel ? 2 : 0) + 1 + FEATURE_ITEMS.length + (hasModeRow ? 2 : 0) + 2;
-  const maxToolRows = Math.max(2, height - 8 - overheadRows);
-  const selectedToolOffset = Math.max(0, safeIdx - FEATURE_ITEMS.length - modeOffset);
-  const toolStart = Math.max(
-    0,
-    Math.min(selectedToolOffset - Math.floor(maxToolRows / 2), loadedTools.length - maxToolRows),
-  );
-  const visibleTools = loadedTools.slice(toolStart, toolStart + maxToolRows);
   const functionCallingNote =
     functionCalling === 'default' && modelFunctionCalling
       ? ` (model default: ${modelFunctionCalling})`
       : '';
+  type Row = { key: string; itemIndex?: number; label?: string; heading?: boolean };
+  const rows: Row[] = [
+    ...(selectedModel ? [{ key: 'caps', label: `Caps: ${Object.entries(caps)
+      .filter(([, enabled]) => enabled).map(([name]) => name).join(', ') || 'default (all enabled)'}` }] : []),
+    { key: 'features', label: 'Built-in Features', heading: true },
+    ...FEATURE_ITEMS.map((item, i) => ({ key: item.key, itemIndex: i })),
+    ...(hasModeRow ? [{ key: 'mode', itemIndex: FEATURE_ITEMS.length }] : []),
+    { key: 'tools', label: `Tools & MCP Servers (${loadedTools.length})${refreshing ? ' loading…' : ''}`, heading: true },
+    ...loadedTools.map((tool, i) => ({ key: `tool:${tool.id}`, itemIndex: FEATURE_ITEMS.length + modeOffset + i })),
+    ...(tools === null || loadedTools.length === 0 ? [{ key: 'empty', label: tools === null ? 'Loading tools...' : 'No configured tools available' }] : []),
+  ];
+  const viewportRows = Math.max(1, height - 8);
+  const selectedRow = Math.max(0, rows.findIndex((row) => row.itemIndex === safeIdx));
+  const start = Math.max(0, Math.min(selectedRow - Math.floor(viewportRows / 2), rows.length - viewportRows));
+  const visibleRows = rows.slice(start, start + viewportRows);
 
   useMouse((evt) => {
     const inside =
-      evt.x >= originX &&
-      evt.x < originX + width &&
-      evt.y >= originY &&
-      evt.y < originY + height;
+      evt.x >= originX && evt.x < originX + width &&
+      evt.y >= originY && evt.y < originY + height;
     if (!inside) {
       if (evt.action === 'press' && evt.button === 0) onClose();
       return;
     }
     if (evt.action === 'wheel_up') {
       setIdx((i) => Math.max(0, i - 1));
-      return;
-    }
-    if (evt.action === 'wheel_down') {
+    } else if (evt.action === 'wheel_down') {
       setIdx((i) => Math.min(Math.max(0, totalItems - 1), i + 1));
-      return;
-    }
-    if (evt.action === 'press' && evt.button === 0) {
-      const contentY = evt.y - originY - 4;
-      const base = selectedModel ? 2 : 0;
-      const featureStart = base + 1;
-      if (contentY >= featureStart && contentY < featureStart + FEATURE_ITEMS.length) {
-        const target = contentY - featureStart;
-        setIdx(target);
-        toggleIndex(target);
-        return;
-      }
-      if (hasModeRow && contentY === featureStart + FEATURE_ITEMS.length + 1) {
-        setIdx(FEATURE_ITEMS.length);
-        toggleIndex(FEATURE_ITEMS.length);
-        return;
-      }
-      const toolsHeadingY =
-        featureStart + FEATURE_ITEMS.length + (hasModeRow ? 3 : 1);
-      const toolIdx = contentY - (toolsHeadingY + 1);
-      if (toolIdx >= 0 && toolIdx < visibleTools.length) {
-        const target = FEATURE_ITEMS.length + modeOffset + toolStart + toolIdx;
-        setIdx(target);
-        toggleIndex(target);
+    } else if (evt.action === 'press' && evt.button === 0) {
+      const itemIndex = visibleRows[evt.y - originY - 4]?.itemIndex;
+      if (itemIndex !== undefined) {
+        setIdx(itemIndex);
+        toggleIndex(itemIndex);
       }
     }
   });
@@ -234,110 +218,47 @@ export function FeaturesToolsModal({
     <ModalFrame
       title="Features & Tools"
       subtitle={selectedModel?.id}
-      footer="Enter/Click: toggle  m: mode  r: refresh  Esc: close"
+      footer="↑/↓: move  Enter/Click: toggle  m: mode  r: refresh  Esc: close"
       width={width}
       height={height}
     >
-      {selectedModel && (
-        <Box marginBottom={1} width={modalInner} height={1} flexShrink={0}>
-          <Text dimColor wrap="truncate-end">
-            Caps:{' '}
-            {Object.entries(caps).some(([, enabled]) => enabled)
-              ? Object.entries(caps)
-                  .filter(([, enabled]) => enabled)
-                  .map(([name]) => name)
-                  .join(', ')
-              : 'default (all enabled)'}
-          </Text>
-        </Box>
-      )}
-
-      <Box width={modalInner} height={1} flexShrink={0}>
-        <Text bold color="cyan" wrap="truncate-end">
-          Built-in Features
-        </Text>
-      </Box>
-      {FEATURE_ITEMS.map((item, i) => {
-        const active = i === safeIdx;
-        const enabled = Boolean(features[item.key]);
-        const capOk = isModelCapabilityEnabled(selectedModel, String(item.key), true);
-        const serverOk = serverFeatures?.[item.serverFlag] !== false;
-        const available = availability[item.key];
-        const note = !capOk
-          ? ' [model off]'
-          : !serverOk
-            ? ' [server off]'
-            : !available
-              ? ' [permission off]'
-              : item.key === 'web_search' && webSearchForAllChats
-                ? ' [default: all chats]'
-                : '';
-
-        return (
-          <Box key={item.key} width={modalInner} height={1} flexShrink={0}>
-            <Text
-              inverse={active}
-              color={!available ? 'gray' : enabled ? 'green' : undefined}
-              wrap="truncate-end"
-            >
-              {enabled ? '[x] ' : '[ ] '}
-              {item.label}
-              {note}
+      {visibleRows.map((row) => {
+        let content: React.ReactNode;
+        if (row.itemIndex === undefined) {
+          content = <Text bold={row.heading} color={row.heading ? 'cyan' : undefined} dimColor={!row.heading} wrap="truncate-end">{row.label}</Text>;
+        } else if (row.itemIndex < FEATURE_ITEMS.length) {
+          const item = FEATURE_ITEMS[row.itemIndex]!;
+          const enabled = Boolean(features[item.key]);
+          const available = availability[item.key];
+          const note = !isModelCapabilityEnabled(selectedModel, String(item.key), true)
+            ? ' [model off]'
+            : serverFeatures?.[item.serverFlag] === false ? ' [server off]'
+            : !available ? ' [permission off]'
+            : item.key === 'web_search' && webSearchForAllChats ? ' [default: all chats]' : '';
+          content = (
+            <Text inverse={row.itemIndex === safeIdx} color={!available ? 'gray' : enabled ? 'green' : undefined} wrap="truncate-end">
+              {enabled ? '[x] ' : '[ ] '}{item.label}{note}
             </Text>
-          </Box>
-        );
-      })}
-
-      {hasModeRow && (
-        <Box marginTop={1} width={modalInner} height={1} flexShrink={0}>
-          <Text
-            inverse={safeIdx === FEATURE_ITEMS.length}
-            color="yellow"
-            wrap="truncate-end"
-          >
-            {'Function Calling: '}
-            <Text bold>{functionCalling}</Text>
-            <Text dimColor>{functionCallingNote}</Text>
-          </Text>
-        </Box>
-      )}
-
-      <Box marginTop={1} width={modalInner} height={1} flexShrink={0}>
-        <Text bold color="cyan" wrap="truncate-end">
-          Tools &amp; MCP Servers ({loadedTools.length})
-          {refreshing ? <Text dimColor> loading…</Text> : null}
-        </Text>
-      </Box>
-      {tools === null ? (
-        <Box width={modalInner} height={1} flexShrink={0}>
-          <Text dimColor wrap="truncate-end">Loading tools...</Text>
-        </Box>
-      ) : loadedTools.length === 0 ? (
-        <Box width={modalInner} height={1} flexShrink={0}>
-          <Text dimColor wrap="truncate-end">No configured tools available</Text>
-        </Box>
-      ) : (
-        visibleTools.map((tool, i) => {
-          const itemIdx = FEATURE_ITEMS.length + modeOffset + toolStart + i;
-          const active = itemIdx === safeIdx;
+          );
+        } else if (hasModeRow && row.itemIndex === FEATURE_ITEMS.length) {
+          content = (
+            <Text inverse={row.itemIndex === safeIdx} color="yellow" wrap="truncate-end">
+              Function Calling: <Text bold>{functionCalling}</Text><Text dimColor>{functionCallingNote}</Text>
+            </Text>
+          );
+        } else {
+          const tool = loadedTools[row.itemIndex - FEATURE_ITEMS.length - modeOffset]!;
           const enabled = selectedToolIds.includes(tool.id);
           const available = isToolIdAvailable(tool.id, { serverConfig });
-          const needsAuth =
-            tool.id.startsWith('server:mcp:') && tool.authenticated === false;
-          return (
-            <Box key={tool.id} width={modalInner} height={1} flexShrink={0}>
-              <Text
-                inverse={active}
-                color={!available ? 'gray' : needsAuth ? 'yellow' : enabled ? 'green' : undefined}
-                wrap="truncate-end"
-              >
-                {enabled ? '[x] ' : '[ ] '}
-                {tool.name} ({tool.id}) [{toolLabel(tool)}]{toolNote(tool)}
-              </Text>
-            </Box>
+          const needsAuth = tool.id.startsWith('server:mcp:') && tool.authenticated === false;
+          content = (
+            <Text inverse={row.itemIndex === safeIdx} color={!available ? 'gray' : needsAuth ? 'yellow' : enabled ? 'green' : undefined} wrap="truncate-end">
+              {enabled ? '[x] ' : '[ ] '}{tool.name} ({tool.id}) [{toolLabel(tool)}]{toolNote(tool)}
+            </Text>
           );
-        })
-      )}
+        }
+        return <Box key={row.key} width={modalInner} height={1} flexShrink={0}>{content}</Box>;
+      })}
     </ModalFrame>
   );
 }

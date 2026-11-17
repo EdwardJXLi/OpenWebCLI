@@ -1,3 +1,5 @@
+import { displayWidth } from './markdown.js';
+
 export interface VisualLine {
   text: string;
   startOffset: number;
@@ -39,6 +41,18 @@ export function nextCodePointOffset(text: string, offset: number): number {
   return Math.min(text.length, clamped + 1);
 }
 
+export function textOffsetAtColumn(text: string, column: number): number {
+  let offset = 0;
+  let width = 0;
+  for (const ch of text) {
+    const nextWidth = width + displayWidth(ch);
+    if (nextWidth > Math.max(0, column)) break;
+    width = nextWidth;
+    offset += ch.length;
+  }
+  return offset;
+}
+
 export function computeVisualLines(rawText: string, wrapWidth: number): VisualLine[] {
   const text = normalizeNewlines(rawText);
   const safeWidth = Math.max(4, wrapWidth);
@@ -63,21 +77,14 @@ export function computeVisualLines(rawText: string, wrapWidth: number): VisualLi
       continue;
     }
 
-    const cps = Array.from(part);
-    const cpOffsets = new Array<number>(cps.length + 1);
-    let byteOffset = lineStart;
-    cpOffsets[0] = byteOffset;
-    for (let i = 0; i < cps.length; i++) {
-      byteOffset += cps[i]!.length;
-      cpOffsets[i + 1] = byteOffset;
-    }
-
-    let cpIndex = 0;
-    while (cpIndex < cps.length) {
-      if (cps.length - cpIndex <= safeWidth) {
+    let localOffset = 0;
+    while (localOffset < part.length) {
+      const remaining = part.slice(localOffset);
+      const fitted = textOffsetAtColumn(remaining, safeWidth);
+      if (fitted === remaining.length) {
         lines.push({
-          text: cps.slice(cpIndex).join(''),
-          startOffset: cpOffsets[cpIndex]!,
+          text: remaining,
+          startOffset: lineStart + localOffset,
           endOffset: lineEnd,
           logicalLine,
           isLogicalEnd: true,
@@ -85,25 +92,19 @@ export function computeVisualLines(rawText: string, wrapWidth: number): VisualLi
         break;
       }
 
-      const minBreak = cpIndex + Math.max(1, Math.floor(safeWidth / 2));
-      const maxBreak = cpIndex + safeWidth - 1;
-      let breakIdx = -1;
-      for (let i = maxBreak; i >= minBreak; i--) {
-        if (cps[i] === ' ') {
-          breakIdx = i + 1;
-          break;
-        }
-      }
-
-      const nextCpIndex = breakIdx > cpIndex ? breakIdx : cpIndex + safeWidth;
+      const spaceOffset = remaining.slice(0, fitted).lastIndexOf(' ');
+      const breakOffset = spaceOffset >= 0 &&
+        displayWidth(remaining.slice(0, spaceOffset)) >= Math.floor(safeWidth / 2)
+        ? spaceOffset + 1
+        : fitted;
       lines.push({
-        text: cps.slice(cpIndex, nextCpIndex).join(''),
-        startOffset: cpOffsets[cpIndex]!,
-        endOffset: cpOffsets[nextCpIndex]!,
+        text: remaining.slice(0, breakOffset),
+        startOffset: lineStart + localOffset,
+        endOffset: lineStart + localOffset + breakOffset,
         logicalLine,
         isLogicalEnd: false,
       });
-      cpIndex = nextCpIndex;
+      localOffset += breakOffset;
     }
 
     offset = lineEnd + 1;
@@ -120,7 +121,7 @@ export function locateCursor(visualLines: VisualLine[], cursorOffset: number): C
       const localSlice = line.text.slice(0, Math.max(0, offset - line.startOffset));
       return {
         row,
-        col: Array.from(localSlice).length,
+        col: displayWidth(localSlice),
         logicalLine: line.logicalLine,
       };
     }
@@ -130,7 +131,7 @@ export function locateCursor(visualLines: VisualLine[], cursorOffset: number): C
   const last = visualLines[lastRow];
   return {
     row: lastRow,
-    col: last ? Array.from(last.text).length : 0,
+    col: last ? displayWidth(last.text) : 0,
     logicalLine: last ? last.logicalLine : 0,
   };
 }
@@ -143,10 +144,10 @@ export function offsetAtVisualPosition(
   if (visualLines.length === 0) return 0;
   const safeRow = Math.max(0, Math.min(visualLines.length - 1, row));
   const line = visualLines[safeRow]!;
-  const cps = Array.from(line.text);
-  const maxCol = line.isLogicalEnd ? cps.length : Math.max(0, cps.length - 1);
+  const maxOffset = line.isLogicalEnd ? line.text.length : prevCodePointOffset(line.text, line.text.length);
+  const maxCol = displayWidth(line.text.slice(0, maxOffset));
   const safeCol = Math.max(0, Math.min(maxCol, col));
-  return line.startOffset + cps.slice(0, safeCol).join('').length;
+  return line.startOffset + textOffsetAtColumn(line.text, safeCol);
 }
 
 export function clampScrollTop(

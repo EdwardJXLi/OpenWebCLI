@@ -43,7 +43,7 @@ export function StatusBar({
   if (attachments.length > 0) badges.push({ label: `RAG:${attachments.length}`, color: 'magenta' });
 
   const innerWidth = Math.max(20, width - 4);
-  const rightBudget = Math.min(Math.floor(innerWidth * 0.42), 46);
+  const rightBudget = Math.min(Math.floor(innerWidth * 0.48), 60);
   const leftBudget = Math.max(12, innerWidth - rightBudget - 2);
   const clippedFolder = folderName
     ? clip(folderName, Math.max(8, Math.floor(leftBudget * 0.25)))

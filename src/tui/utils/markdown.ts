@@ -2,7 +2,6 @@ import chalk from 'chalk';
 import { marked, type Token, type Tokens } from 'marked';
 
 const SGR_OR_OSC_RE = /\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const OSC8_TOKEN_RE = /\x1b\]8;;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 const BARE_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/g;
 
 export interface MarkdownLinkSpan {
@@ -84,6 +83,67 @@ export function displayWidth(str: string): number {
   return width;
 }
 
+export function wrapAnsiLines(text: string, width: number): string[] {
+  const limit = Math.max(2, width);
+  const lines: string[] = [];
+  const styles = new Map<string, string>();
+  let url = '';
+  let line = '';
+  let columns = 0;
+  const flush = () => {
+    lines.push(line + (url ? '\x1b]8;;\x07' : '') + (styles.size ? '\x1b[0m' : ''));
+    line = [...styles.values()].join('') + (url ? `\x1b]8;;${url}\x07` : '');
+    columns = 0;
+  };
+  for (const match of text.matchAll(/\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)|[\s\S]/gu)) {
+    const token = match[0];
+    if (token.startsWith('\x1b]8;;')) {
+      url = token.slice(5).replace(/\x07$|\x1b\\$/, '');
+      line += token;
+    } else if (token.startsWith('\x1b[')) {
+      const codes = token.slice(2, -1).split(';').map(Number);
+      for (let i = 0; i < codes.length; i++) {
+        const code = codes[i]!;
+        if (code === 0) {
+          styles.clear();
+          continue;
+        }
+        if (code === 22) {
+          styles.delete('bold');
+          styles.delete('dim');
+          continue;
+        }
+        const category = code === 1 ? 'bold' : code === 2 ? 'dim'
+          : code === 3 || code === 23 ? 'italic'
+          : code === 4 || code === 24 ? 'underline'
+          : code === 7 || code === 27 ? 'inverse'
+          : code === 9 || code === 29 ? 'strike'
+          : (code >= 30 && code <= 39) || (code >= 90 && code <= 97) ? 'foreground'
+          : (code >= 40 && code <= 49) || (code >= 100 && code <= 107) ? 'background'
+          : String(code);
+        if ([22, 23, 24, 27, 29, 39, 49].includes(code)) {
+          styles.delete(category);
+        } else {
+          const count = code === 38 || code === 48 ? (codes[i + 1] === 2 ? 5 : 3) : 1;
+          const value = codes.slice(i, i + count).join(';');
+          styles.set(category, `\x1b[${value}m`);
+          i += count - 1;
+        }
+      }
+      line += token;
+    } else if (token === '\n') {
+      flush();
+    } else {
+      const tokenWidth = displayWidth(token);
+      if (columns > 0 && columns + tokenWidth > limit) flush();
+      line += token;
+      columns += tokenWidth;
+    }
+  }
+  lines.push(line + (url ? '\x1b]8;;\x07' : '') + (styles.size ? '\x1b[0m' : ''));
+  return lines;
+}
+
 function visibleLength(str: string): number {
   return displayWidth(str);
 }
@@ -135,22 +195,6 @@ export function wrapDisplayWidth(str: string, width: number): string[] {
     flush();
   }
   return lines;
-}
-
-function balanceOsc8Lines(lines: string[]): string[] {
-  let activeUrl = '';
-  return lines.map((line) => {
-    let out = activeUrl ? `\x1b]8;;${activeUrl}\x07${line}` : line;
-    OSC8_TOKEN_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = OSC8_TOKEN_RE.exec(line)) !== null) {
-      activeUrl = match[1] ?? '';
-    }
-    if (activeUrl) {
-      out += '\x1b]8;;\x07';
-    }
-    return out;
-  });
 }
 
 export function extractLineLinkSpans(line: string): MarkdownLinkSpan[] {
@@ -356,24 +400,14 @@ function wrapLine(text: string, maxWidth: number): string[] {
           out.push(current.trimEnd());
           current = '';
         }
-        SGR_OR_OSC_RE.lastIndex = 0;
-        if (visibleLength(part) > maxWidth && !SGR_OR_OSC_RE.test(part)) {
-          let rest = part;
-          while (rest.length > maxWidth) {
-            out.push(rest.slice(0, maxWidth));
-            rest = rest.slice(maxWidth);
-          }
-          current = rest;
-        } else {
-          current = part.trimStart();
-        }
+        current = part.trimStart();
       }
     }
     if (current) {
       out.push(current);
     }
   }
-  return balanceOsc8Lines(out);
+  return wrapAnsiLines(out.join('\n'), maxWidth);
 }
 
 function renderInlineTokens(tokens: Token[] | undefined): string {
@@ -470,28 +504,52 @@ function renderList(token: Tokens.List, width: number, depth = 0): string[] {
   return lines;
 }
 
-function renderTable(token: Tokens.Table): string[] {
+function renderTable(token: Tokens.Table, width: number): string[] {
   const headers = token.header.map((cell) => renderInlineTokens(cell.tokens).trim());
   const rows = token.rows.map((row) =>
     row.map((cell) => renderInlineTokens(cell.tokens).trim()),
   );
 
-  const widths = headers.map((h, i) => {
+  const naturalWidths = headers.map((h, i) => {
     const rowMax = rows.reduce((max, r) => Math.max(max, visibleLength(r[i] ?? '')), 0);
     return Math.max(visibleLength(h), rowMax, 3);
   });
 
+  const available = width - headers.length * 3 - 1;
+  if (available < headers.length * 2) {
+    return rows.flatMap((row) => [
+      ...row.flatMap((cell, i) => wrapLine(`${headers[i]}: ${cell}`, width)), '',
+    ]);
+  }
+  const widths = naturalWidths.map(() => 2);
+  let remaining = available - widths.length * 2;
+  while (remaining > 0) {
+    let grew = false;
+    for (let i = 0; i < widths.length && remaining > 0; i++) {
+      if (widths[i]! < naturalWidths[i]!) {
+        widths[i]! += 1;
+        remaining -= 1;
+        grew = true;
+      }
+    }
+    if (!grew) break;
+  }
+
   const padVisible = (str: string, target: number) =>
     str + ' '.repeat(Math.max(0, target - visibleLength(str)));
 
-  const formatRow = (cols: string[]) =>
-    `| ${cols.map((c, i) => padVisible(c, widths[i] ?? 3)).join(' | ')} |`;
+  const formatRow = (cols: string[]) => {
+    const cells = cols.map((cell, i) => wrapAnsiLines(cell, widths[i] ?? 1));
+    const height = Math.max(...cells.map((cell) => cell.length));
+    return Array.from({ length: height }, (_, row) =>
+      `| ${cells.map((cell, i) => padVisible(cell[row] ?? '', widths[i] ?? 1)).join(' | ')} |`);
+  };
 
   const sep = `|-${widths.map((w) => '-'.repeat(w)).join('-|-')}-|`;
   return [
-    chalk.bold(formatRow(headers)),
+    ...formatRow(headers).map((row) => chalk.bold(row)),
     chalk.dim(sep),
-    ...rows.map((r) => formatRow(r)),
+    ...rows.flatMap(formatRow),
   ];
 }
 
@@ -512,7 +570,7 @@ function renderBlockTokens(tokens: Token[], width: number): string[] {
             : h.depth === 2
               ? chalk.bold.blue(`${prefix} ${text}`)
               : chalk.bold(`${prefix} ${text}`);
-        lines.push(styled, '');
+        lines.push(...wrapLine(styled, width), '');
         break;
       }
       case 'paragraph': {
@@ -552,7 +610,7 @@ function renderBlockTokens(tokens: Token[], width: number): string[] {
         break;
       }
       case 'table': {
-        lines.push(...renderTable(token as Tokens.Table), '');
+        lines.push(...renderTable(token as Tokens.Table, width), '');
         break;
       }
       case 'hr': {
@@ -583,7 +641,7 @@ export function renderMarkdownLines(markdown: string, width = 80): RenderedMarkd
   while (lines.length > 0 && lines[lines.length - 1] === '') {
     lines.pop();
   }
-  return lines.map((text) => ({
+  return lines.flatMap((line) => wrapAnsiLines(line, Math.max(20, width))).map((text) => ({
     text,
     links: extractLineLinkSpans(text),
   }));
