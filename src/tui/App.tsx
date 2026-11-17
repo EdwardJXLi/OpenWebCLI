@@ -103,7 +103,7 @@ export interface AppProps {
 }
 
 const DEFAULT_TOOLTIP =
-  'Ctrl+K: commands  Ctrl+P: models  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
+  'Ctrl+K: commands  Ctrl+P: models  Ctrl+O: open chat  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
 const TEMP_TOOLTIP =
   'Ctrl+T / /temp: exit temp  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
 const TEMP_ENFORCED_TOOLTIP =
@@ -114,6 +114,7 @@ const NOTICE_TIMEOUT_MS = 4000;
 
 const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'new_chat', label: 'New Chat', shortcut: 'Ctrl+N' },
+  { id: 'open_chat', label: 'Open Chat in Open WebUI', shortcut: 'Ctrl+O' },
   { id: 'toggle_temp', label: 'Toggle Temporary Chat', shortcut: 'Ctrl+T' },
   { id: 'models', label: 'Select Model', shortcut: 'Ctrl+P' },
   { id: 'system', label: 'Edit System Prompt', shortcut: '/system' },
@@ -954,6 +955,25 @@ export function App({
     [chatObj, activeChatId, flashNotice],
   );
 
+  const openActiveChat = useCallback(async () => {
+    if (!readyRef.current || chatLoadingRef.current) {
+      flashNotice('Wait for the chat to finish loading.');
+      return;
+    }
+    if (isTemporaryRef.current) {
+      flashNotice('Temporary chats cannot be opened in Open WebUI.');
+      return;
+    }
+    const chatId = activeChatIdRef.current;
+    if (!chatId) {
+      flashNotice('Send a message before opening this chat in Open WebUI.');
+      return;
+    }
+    const url = `${client.baseUrl}/c/${encodeURIComponent(chatId)}`;
+    const opened = await openExternalUrl(url);
+    flashNotice(opened ? 'Opened chat in Open WebUI' : `Could not open browser. Open ${url}`);
+  }, [client, flashNotice]);
+
   const handleLogout = useCallback(async () => {
     abortActiveGeneration();
     await client.signout().catch(() => {});
@@ -1315,6 +1335,9 @@ export function App({
         case 'new_chat':
           startNewChat();
           break;
+        case 'open_chat':
+          runAction(openActiveChat);
+          break;
         case 'toggle_temp':
           toggleTemporaryChat();
           break;
@@ -1363,7 +1386,7 @@ export function App({
           break;
       }
     },
-    [startNewChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout, runAction, pasteClipboardImage],
+    [startNewChat, openActiveChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout, runAction, pasteClipboardImage],
   );
 
   const resolveActiveModelId = useCallback((): string | undefined => {
@@ -1478,13 +1501,16 @@ export function App({
           case '/new':
             startNewChat();
             return;
+          case '/open':
+            await openActiveChat();
+            return;
           case '/temp':
           case '/temporary':
             toggleTemporaryChat();
             return;
           case '/help':
             flashNotice(
-              'Shortcuts: Ctrl+K palette | Ctrl+P models | Ctrl+V paste image | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
+              'Shortcuts: Ctrl+K palette | Ctrl+P models | Ctrl+O /open chat in browser | Ctrl+V paste image | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
             );
             return;
           case '/model':
@@ -1633,6 +1659,7 @@ export function App({
       exit,
       abortActiveGeneration,
       startNewChat,
+      openActiveChat,
       toggleTemporaryChat,
       flashNotice,
       models,
@@ -1878,6 +1905,10 @@ export function App({
       }
       if (key.ctrl && input === 'k') {
         setModal((m) => (m?.kind === 'palette' ? null : { kind: 'palette' }));
+        return;
+      }
+      if (key.ctrl && input === 'o') {
+        runAction(openActiveChat);
         return;
       }
       if (key.ctrl && input === 'v' && focus === 'composer') {

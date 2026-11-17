@@ -64,6 +64,89 @@ async function waitForTerminal(terminal: Awaited<ReturnType<typeof renderApp>>, 
   assert.ok(condition(), 'Terminal did not reach the expected state');
 }
 
+it('opens the current chat from the shortcut, slash command, and palette while preserving the draft', { skip: process.platform === 'win32' }, async () => {
+  const previousPath = process.env.PATH;
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'owcli-browser-'));
+  const openedPath = path.join(directory, 'opened-url');
+  const launcher = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  await fs.writeFile(path.join(directory, launcher), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(openedPath)}, process.argv[2]);\n`, { mode: 0o700 });
+  process.env.PATH = directory;
+  const { client, requests, saved } = mockClient({ baseUrl: 'https://example.invalid/webui' });
+  const chatId = 'chat/id?#';
+  saved.set(chatId, chatRecord(chatId));
+  const terminal = await renderApp(client, chatId);
+  try {
+    for (const action of ['shortcut', 'slash', 'palette']) {
+      if (action === 'shortcut') {
+        await terminal.input('Unsent draft');
+        await terminal.input('\x0f');
+      } else if (action === 'slash') {
+        await terminal.input('/op');
+        await terminal.input('\t');
+        await terminal.input('\r');
+      } else {
+        await terminal.input('\x0b');
+        await terminal.input('Open Chat in Open WebUI');
+        await terminal.input('\r');
+      }
+      const expected = 'https://example.invalid/webui/c/chat%2Fid%3F%23';
+      let opened = '';
+      for (let attempt = 0; attempt < 100 && opened !== expected; attempt += 1) {
+        opened = await fs.readFile(openedPath, 'utf8').catch(() => '');
+        if (opened !== expected) await delay(10);
+      }
+      assert.equal(opened, expected);
+      await fs.rm(openedPath);
+      if (action === 'shortcut') {
+        terminal.clearOutput();
+        await terminal.input(' preserved');
+        assert.ok(terminal.output().includes('Unsent draft preserved'));
+        await terminal.input('\x15');
+      }
+    }
+    assert.equal(requests.length, 0);
+    assert.equal(saved.size, 2);
+  } finally {
+    terminal.close();
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('explains why new and temporary chats cannot be opened in Open WebUI', async () => {
+  const { client, requests, saved } = mockClient();
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, '/open');
+    assert.ok(terminal.output().includes('Send a message before opening this chat in Open WebUI.'));
+    await send(terminal, '/temp');
+    await send(terminal, 'Temporary question');
+    terminal.clearOutput();
+    await terminal.input('\x0f');
+    assert.ok(terminal.output().includes('Temporary chats cannot be opened in Open WebUI.'));
+    assert.equal(requests.length, 1);
+    assert.equal(saved.size, 1);
+  } finally { terminal.close(); }
+});
+
+it('shows the chat URL when no browser launcher is available', { skip: process.platform === 'win32' }, async () => {
+  const previousPath = process.env.PATH;
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'owcli-browser-'));
+  process.env.PATH = directory;
+  const { client } = mockClient();
+  const terminal = await renderApp(client, 'A');
+  try {
+    await send(terminal, '/open');
+    await waitForTerminal(terminal, () => terminal.output().includes('Could not open browser. Open https://example.invalid/c/A'));
+  } finally {
+    terminal.close();
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 it('navigates visible sources through the app keyboard focus path', async () => {
   const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
   const assistant = turn.chat.history.messages[turn.assistantMessageId]!;
