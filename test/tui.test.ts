@@ -1,6 +1,7 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
+import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { Text } from 'ink';
 import { FeaturesToolsModal } from '../src/tui/components/modals/FeaturesToolsModal.js';
@@ -8,8 +9,10 @@ import { RagModal } from '../src/tui/components/modals/RagModal.js';
 import { ChatView } from '../src/tui/components/ChatView.js';
 import { appendUserAndAssistant, createEmptyChat, createRegenerateBranch, getActiveBranch } from '../src/api/chatTree.js';
 import type { OpenWebUIClient } from '../src/api/client.js';
+import type { ChatAttachment } from '../src/api/types.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import { renderTerminal } from './terminal.js';
+import { clipboardPng, withClipboardHelpers, writeClipboardHelper } from './clipboard.js';
 
 it('copies only the clicked block contents after resizing and leaves dragging available', async () => {
   const contents = ['  日本 **literal**  \n\n' + 'long content '.repeat(5), '# Markdown\n\n- item'];
@@ -92,6 +95,112 @@ it('copies the entire selected message with c and keeps y as an alias', async ()
     terminal.close();
   }
 });
+
+for (const zellij of [false, true]) {
+it(`expands and collapses images ${zellij ? 'inside Zellij' : 'in Kitty'} while preserving text selection`, { skip: process.platform === 'win32' }, async () => {
+  const previousEnv = { TERM: process.env.TERM, TMUX: process.env.TMUX, STY: process.env.STY, ZELLIJ: process.env.ZELLIJ };
+  process.env.TERM = 'xterm-kitty';
+  delete process.env.TMUX;
+  delete process.env.STY;
+  if (zellij) process.env.ZELLIJ = '1';
+  else delete process.env.ZELLIJ;
+  try {
+    await withClipboardHelpers(async (directory) => {
+      await writeClipboardHelper(directory, 'kitten', `
+        const id = Number(process.argv.find(arg => arg.startsWith('--image-id=')).split('=')[1]);
+        const color = [id >>> 16 & 255, id >>> 8 & 255, id & 255].join(':');
+        const escape = String.fromCharCode(27);
+        process.stdout.write(escape + '_Ga=T,U=1,s=8,v=64,c=1,r=4,i=' + id + ',q=2,m=0;AAAA' + String.fromCharCode(27, 92));
+        for (const row of [0x305, 0x30d, 0x30e, 0x310]) {
+          process.stdout.write(escape + '[38:2:' + color + 'm' + '\u{10eeee}' + String.fromCodePoint(row) + '\u0305\u0305' + escape + '[39m\\n');
+        }
+      `);
+      const url = `data:image/png;base64,${clipboardPng.toString('base64')}`;
+      const first: ChatAttachment = { type: 'image', id: 'first', name: 'first.png', url };
+      const second: ChatAttachment = { type: 'image', id: 'second', name: 'second.png', url };
+      const turn = appendUserAndAssistant(createEmptyChat(), 'Describe these', 'model', {
+        files: [first, { type: 'file', id: 'document', name: 'notes.txt' }, second],
+      });
+      const copied: string[] = [];
+      const viewProps = {
+        chatKey: 'chat', chat: turn.chat, messages: getActiveBranch(turn.chat),
+        isStreaming: false, focused: false, originX: 1, originY: 1, width: 80, height: 20,
+        onEditUserMessage: () => {}, onRegenerateMessage: () => {},
+        onSwitchBranch: () => {}, onCopyMessage: () => {},
+        onCopySelection: (text: string) => { copied.push(text); },
+      };
+      const terminal = await renderTerminal(React.createElement(ChatView, viewProps));
+      const attachmentPosition = () => {
+        const rows = terminal.output().split('\n').slice(-20);
+        const row = rows.findIndex(line => line.includes('second.png'));
+        assert.ok(row >= 0);
+        return { x: rows[row]!.indexOf('second.png') + 1, y: row + 1 };
+      };
+      const clickAttachment = async () => {
+        const position = attachmentPosition();
+        for (const action of ['press', 'release'] as const) {
+          mouseEmitter.emit('mouse', { action, button: 0, ...position });
+          await terminal.flush();
+        }
+      };
+      try {
+        await clickAttachment();
+        const imageReady = () => zellij ? terminal.output().includes('\x1b_Ga=p,') : terminal.output().includes('\u{10eeee}');
+        for (let attempt = 0; attempt < 100 && !imageReady(); attempt += 1) {
+          await delay(10);
+          await terminal.flush();
+        }
+        const currentFrame = terminal.output().split('\n').slice(-20);
+        assert.ok(imageReady());
+        if (!zellij) assert.ok(currentFrame.some(line => line.includes('\u{10eeee}')));
+        assert.ok(currentFrame.some(line => line.includes('Describe these')));
+        const imageId = terminal.output().match(/\x1b_Ga=[Tt],[^\x1b]*?i=(\d+)/)?.[1];
+        assert.ok(imageId);
+        if (zellij) {
+          const messages = viewProps.messages.map(message => message.role === 'assistant'
+            ? { ...message, content: Array.from({ length: 16 }, (_, index) => `Answer line ${index}`).join('\n'), done: true }
+            : message);
+          terminal.clearOutput();
+          await terminal.rerender(React.createElement(ChatView, { ...viewProps, messages }));
+          const output = terminal.output();
+          const deleted = output.indexOf(`\x1b_Ga=d,d=i,i=${imageId},p=1,q=2`);
+          assert.ok(deleted >= 0 && deleted < output.indexOf('Answer line'));
+          await terminal.rerender(React.createElement(ChatView, { ...viewProps, messages, externalScroll: { seq: 1, delta: 100 } }));
+          await terminal.flush();
+          terminal.clearOutput();
+          await terminal.rerender(React.createElement(ChatView, { ...viewProps, messages, externalScroll: { seq: 2, delta: -6 } }));
+          await terminal.flush();
+          assert.ok(terminal.output().includes(',y=32,w=8,h=32'));
+          assert.ok(terminal.output().includes(`\x1b_Ga=d,d=I,i=${imageId},q=2`));
+          assert.ok(terminal.output().includes('\x1b_Ga=t,'));
+          await terminal.rerender(React.createElement(ChatView, { ...viewProps, messages, externalScroll: { seq: 3, delta: -100 } }));
+          await terminal.flush();
+          terminal.clearOutput();
+          await terminal.rerender(React.createElement(ChatView, { ...viewProps, messages, externalScroll: { seq: 4, delta: 100 } }));
+          await terminal.flush();
+          assert.ok(terminal.output().includes(',y=0,w=8,h=64'));
+          assert.ok(terminal.output().includes('\x1b_Ga=t,'));
+          await terminal.rerender(React.createElement(ChatView, viewProps));
+          await terminal.flush();
+        }
+        await clickAttachment();
+        assert.ok(terminal.output().includes(`\x1b_Ga=d,d=I,i=${imageId},q=2`));
+        const { x, y } = attachmentPosition();
+        mouseEmitter.emit('mouse', { action: 'press', button: 0, x, y });
+        mouseEmitter.emit('mouse', { action: 'motion', button: 0, x: x + 5, y });
+        mouseEmitter.emit('mouse', { action: 'release', button: 0, x: x + 5, y });
+        await terminal.flush();
+        assert.equal(copied[0], 'second');
+      } finally { terminal.close(); }
+    });
+  } finally {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+}
 
 it('keeps tools visible and selectable in the standard terminal modal size', async () => {
   const selected: string[] = [];

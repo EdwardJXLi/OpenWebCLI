@@ -1,13 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { randomInt } from 'node:crypto';
 import chalk from 'chalk';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, useApp, useInput, useStdout } from 'ink';
 import {
   getMessageReasoning,
   getMessageText,
   getMessageToolCalls,
   getSiblingsInfo,
 } from '../../api/chatTree.js';
-import type { ChatMessageNode, ChatObject, ChatSource } from '../../api/types.js';
+import type { ChatAttachment, ChatMessageNode, ChatObject, ChatSource } from '../../api/types.js';
 import {
   SELECTION_CLOSE,
   SELECTION_OPEN,
@@ -25,6 +26,10 @@ import {
 } from '../utils/markdown.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
 import { useMouse } from '../utils/useMouse.js';
+import {
+  deleteKittyImage, deleteKittyPlacement, placeKittyImage, renderKittyImage, supportsKittyImages,
+  type KittyImage,
+} from '../utils/terminalImage.js';
 import { TextInput } from './TextInput.js';
 
 export interface RenderedLine {
@@ -38,6 +43,9 @@ export interface RenderedLine {
   collapseSourcesId?: string;
   sourceIdx?: number;
   openUrl?: string;
+  imageRow?: boolean;
+  imagePreviewKey?: string;
+  imageRowIndex?: number;
   traceKey?: string;
   traceOpen?: boolean;
   branchNav?: Array<{
@@ -47,6 +55,17 @@ export interface RenderedLine {
     endCol: number;
   }>;
   hasSpinner?: boolean;
+}
+
+interface ImageRenderRun {
+  imageId: number;
+  url: string;
+  columns: number;
+  rows: number;
+  controller: AbortController;
+  hasPlacement: boolean;
+  graphics?: string;
+  sourceCrop?: string;
 }
 
 interface SourceRange {
@@ -159,7 +178,7 @@ export function getLineSelectionSpan(
 }
 
 export function extractSelectedText(
-  lines: ReadonlyArray<Pick<RenderedLine, 'ansi' | 'gutterCols'>>,
+  lines: ReadonlyArray<Pick<RenderedLine, 'ansi' | 'gutterCols' | 'imageRow'>>,
   selection: TextSelection,
 ): string {
   const { startLine, endLine } = normalizeSelection(selection);
@@ -168,7 +187,7 @@ export function extractSelectedText(
   const parts: string[] = [];
   for (let i = from; i <= to; i++) {
     const line = lines[i];
-    if (!line) continue;
+    if (!line || line.imageRow) continue;
     const span = getLineSelectionSpan(selection, i, line.gutterCols ?? 0);
     if (!span) {
       continue;
@@ -251,6 +270,8 @@ export function ChatView({
   onCopySelection,
   onOpenUrl,
 }: ChatViewProps): React.JSX.Element {
+  const { stdout } = useStdout();
+  const { waitUntilRenderFlush } = useApp();
   const [selectedMsgIdx, setSelectedMsgIdx] = useState<number>(Math.max(0, messages.length - 1));
   const [scrollOffset, setScrollOffset] = useState<number>(0);
   const [showReasoning, setShowReasoning] = useState<boolean>(false);
@@ -262,6 +283,8 @@ export function ChatView({
   const [expandedSources, setExpandedSources] = useState<Set<string>>(new Set());
   const [sourceFocus, setSourceFocus] = useState<{ messageId: string; sourceIdx: number; scrollOffset: number } | null>(null);
   const [traceOverrides, setTraceOverrides] = useState<Map<string, boolean>>(new Map());
+  const [imagePreviews, setImagePreviews] = useState<Map<string, { image?: Omit<KittyImage, 'graphics'>; error?: string }>>(new Map());
+  const imageRunsRef = useRef(new Map<string, ImageRenderRun>());
   const [spinnerIdx, setSpinnerIdx] = useState(0);
   const lastLoadedKeyRef = useRef<string>('');
   const onOpenUrlRef = useRef(onOpenUrl);
@@ -286,6 +309,65 @@ export function ChatView({
   const selectedMsg = messages[safeMsgIdx];
   const innerWidth = Math.max(24, width - 4);
   const contentWidth = Math.max(20, innerWidth - 4);
+  const previewHeight = Math.max(1, Math.min(12, height - 7));
+  const canRenderImages = supportsKittyImages(process.env, Boolean((stdout as NodeJS.WriteStream).isTTY));
+  const useDirectImagePlacements = Boolean(process.env.ZELLIJ);
+
+  useEffect(() => {
+    const expanded = new Map<string, ChatAttachment>();
+    for (const message of messages) {
+      message.files?.forEach((attachment, index) => {
+        const key = `image:${message.id}:${index}`;
+        if (attachment.type === 'image' && attachment.url && traceOverrides.get(key)) {
+          expanded.set(key, attachment);
+        }
+      });
+    }
+    const runs = imageRunsRef.current;
+    for (const [key, run] of runs) {
+      if (!canRenderImages || expanded.get(key)?.url !== run.url || run.columns !== contentWidth || run.rows !== previewHeight) {
+        run.controller.abort();
+        stdout.write(deleteKittyImage(run.imageId));
+        runs.delete(key);
+        setImagePreviews((prev) => { const next = new Map(prev); next.delete(key); return next; });
+      }
+    }
+    if (!canRenderImages) return;
+    for (const [key, attachment] of expanded) {
+      if (runs.has(key)) continue;
+      const run: ImageRenderRun = {
+        imageId: randomInt(1, 0xffffffff), url: attachment.url!,
+        columns: contentWidth, rows: previewHeight, controller: new AbortController(), hasPlacement: false,
+      };
+      runs.set(key, run);
+      void renderKittyImage(run.url, {
+        columns: run.columns, rows: run.rows, imageId: run.imageId, signal: run.controller.signal,
+        placement: useDirectImagePlacements ? 'direct' : 'unicode',
+      }).then((preview) => {
+        if (run.controller.signal.aborted) return;
+        const { graphics, ...image } = preview;
+        if (useDirectImagePlacements) run.graphics = graphics;
+        stdout.write(graphics);
+        setImagePreviews((prev) => new Map(prev).set(key, { image }));
+      }).catch((error: unknown) => {
+        if (run.controller.signal.aborted) return;
+        setImagePreviews((prev) => new Map(prev).set(key, {
+          error: error instanceof Error ? error.message : 'Could not preview this image.',
+        }));
+      });
+    }
+  }, [messages, traceOverrides, contentWidth, previewHeight, canRenderImages, stdout, useDirectImagePlacements]);
+
+  useEffect(() => {
+    const runs = imageRunsRef.current;
+    return () => {
+      for (const run of runs.values()) {
+        run.controller.abort();
+        stdout.write(deleteKittyImage(run.imageId));
+      }
+      runs.clear();
+    };
+  }, [stdout]);
 
   useEffect(() => {
     if (!isStreaming) {
@@ -434,11 +516,36 @@ export function ChatView({
       });
 
       if (msg.files && msg.files.length > 0) {
-        const names = msg.files.map((f) => f.name ?? f.id).join(', ');
-        lines.push({
-          key: `${msg.id}:files`,
-          msgIdx: idx,
-          ansi: chalk.magenta(`  📎 Attached: ${names}`),
+        msg.files.forEach((attachment, fileIdx) => {
+          const canPreview = attachment.type === 'image' && attachment.url;
+          const name = attachment.name ?? attachment.id;
+          const traceKey = `image:${msg.id}:${fileIdx}`;
+          const isOpen = traceOverrides.get(traceKey) ?? false;
+          lines.push({
+            key: `${msg.id}:files-${fileIdx}`,
+            msgIdx: idx,
+            traceKey: canPreview ? traceKey : undefined,
+            traceOpen: isOpen,
+            ansi: chalk.magenta(`  ${canPreview && isOpen ? '┌─' : '📎'} Attached: ${canPreview ? chalk.underline(name) : name}`),
+          });
+          if (!canPreview || !isOpen) return;
+          const preview = imagePreviews.get(traceKey);
+          if (preview?.image) {
+            preview.image.lines.forEach((line, row) => lines.push({
+              key: `${traceKey}:${row}`, msgIdx: idx, gutterCols: 4, imageRow: true,
+              imagePreviewKey: traceKey, imageRowIndex: row,
+              ansi: `${chalk.magenta.dim('  │ ')}${line}`,
+            }));
+          } else {
+            lines.push({
+              key: `${traceKey}:status`, msgIdx: idx, gutterCols: 4,
+              ansi: chalk.magenta.dim(`  │ ${canRenderImages ? preview?.error ?? 'Loading image...' : 'Image previews require a Kitty-compatible terminal.'}`),
+            });
+          }
+          lines.push({
+            key: `${traceKey}:close`, msgIdx: idx, traceKey, traceOpen: true,
+            ansi: chalk.magenta.dim('  └────────────'),
+          });
         });
       }
 
@@ -707,6 +814,8 @@ export function ChatView({
     isTemporary,
     expandedSources,
     serverUrl,
+    imagePreviews,
+    canRenderImages,
   ]);
 
   const viewportHeight = Math.max(4, height - (editingId ? 5 : 3));
@@ -754,6 +863,61 @@ export function ChatView({
   viewportHeightRef.current = viewportHeight;
   const editingIdRef = useRef(editingId);
   editingIdRef.current = editingId;
+
+  const imageLayoutKey = JSON.stringify(visibleLines.flatMap((line, index) =>
+    line.imagePreviewKey === undefined ? [] : [[line.imagePreviewKey, index, line.imageRowIndex]],
+  ));
+
+  useLayoutEffect(() => {
+    if (!useDirectImagePlacements) return;
+    let cancelled = false;
+    void (async () => {
+      // Zellij accepts image placements but rejects Kitty's Unicode placeholders.
+      await waitUntilRenderFlush();
+      if (cancelled) return;
+      const visibleImages = new Map<string, { firstLine: number; firstRow: number; rows: number }>();
+      if (originX !== undefined && originY !== undefined) {
+        visibleLinesRef.current.forEach((line, index) => {
+          if (line.imagePreviewKey === undefined || line.imageRowIndex === undefined) return;
+          const group = visibleImages.get(line.imagePreviewKey);
+          if (group) group.rows += 1;
+          else visibleImages.set(line.imagePreviewKey, { firstLine: index, firstRow: line.imageRowIndex, rows: 1 });
+        });
+      }
+      for (const [key, run] of imageRunsRef.current) {
+        const visible = visibleImages.get(key);
+        const image = imagePreviews.get(key)?.image;
+        if (!visible || !image || originX === undefined || originY === undefined) {
+          if (run.hasPlacement) stdout.write(deleteKittyPlacement(run.imageId));
+          run.hasPlacement = false;
+          continue;
+        }
+        const sourceY = Math.floor(visible.firstRow * image.pixelHeight / image.rows);
+        const sourceEnd = Math.floor((visible.firstRow + visible.rows) * image.pixelHeight / image.rows);
+        const sourceCrop = `${sourceY}:${sourceEnd}`;
+        if (run.sourceCrop !== undefined && run.sourceCrop !== sourceCrop && run.graphics) {
+          // Zellij caches scaled pixels by size, so a different crop needs fresh image data.
+          stdout.write(deleteKittyImage(run.imageId) + run.graphics);
+        }
+        run.sourceCrop = sourceCrop;
+        stdout.write(placeKittyImage({
+          imageId: run.imageId, columns: image.columns, rows: visible.rows,
+          x: originX + 5, y: originY + visible.firstLine,
+          pixelWidth: image.pixelWidth, pixelHeight: image.pixelHeight,
+          sourceY, sourceHeight: Math.max(1, sourceEnd - sourceY),
+        }));
+        run.hasPlacement = true;
+      }
+    })();
+    return () => {
+      cancelled = true;
+      // Remove overlays before Ink scrolls or replaces their underlying text rows.
+      for (const run of imageRunsRef.current.values()) {
+        if (run.hasPlacement) stdout.write(deleteKittyPlacement(run.imageId));
+        run.hasPlacement = false;
+      }
+    };
+  }, [imageLayoutKey, imagePreviews, originX, originY, stdout, waitUntilRenderFlush, useDirectImagePlacements]);
 
   useEffect(() => {
     setHoveredLink(null);
@@ -1258,7 +1422,7 @@ export function ChatView({
           if (hoveredLink !== null && hoveredLink.lineKey === line.key) {
             displayAnsi = highlightAnsiSpan(displayAnsi, hoveredLink.startCol, hoveredLink.endCol);
           }
-          if (selection !== null) {
+          if (selection !== null && !line.imageRow) {
             const selSpan = getLineSelectionSpan(
               selection,
               startLine + visIdx,
