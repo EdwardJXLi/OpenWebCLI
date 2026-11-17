@@ -96,6 +96,7 @@ const DEFAULT_TOOLTIP =
   'Ctrl+K: commands  Ctrl+M: models  Ctrl+B: sidebar  Ctrl+N: new chat';
 const STREAMING_TOOLTIP =
   'Ctrl+C / Esc: cancel generation  Enter: queue message';
+const NOTICE_TIMEOUT_MS = 4000;
 
 const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'new_chat', label: 'New Chat', shortcut: 'Ctrl+N' },
@@ -178,6 +179,7 @@ export function App({
   }>({ seq: 0, action: 'wheel_up', localY: 0, localX: 0 });
 
   const abortRef = useRef<AbortController | null>(null);
+  const noticeTimerRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const draftSeqRef = useRef(0);
   const streamingRef = useRef(false);
   const generationRunIdRef = useRef(0);
@@ -220,7 +222,20 @@ export function App({
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
+    clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = undefined;
+      setNotice(null);
+    }, NOTICE_TIMEOUT_MS);
   }, []);
+
+  useEffect(
+    () => () => {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = undefined;
+    },
+    [],
+  );
 
   useEffect(() => {
     const onCopy = (ok: boolean) => {
