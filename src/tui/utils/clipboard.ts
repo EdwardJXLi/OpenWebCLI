@@ -62,6 +62,7 @@ export async function copyToClipboard(text: string): Promise<boolean> {
           stdio: ['pipe', 'ignore', 'ignore'],
         });
         proc.on('error', () => resolve(false));
+        proc.stdin.on('error', () => resolve(false));
         proc.on('exit', (code) => resolve(code === 0));
         proc.stdin.end(text);
       } catch {
