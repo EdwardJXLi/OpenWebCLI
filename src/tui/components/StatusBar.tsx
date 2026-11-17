@@ -94,7 +94,7 @@ export function StatusBar({
               [{b.label}]{' '}
             </Text>
           ))}
-          <Text color="blue">{accountText}</Text>
+          <Text color="blue" bold>{accountText}</Text>
         </Text>
       </Box>
     </Box>

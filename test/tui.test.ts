@@ -1,6 +1,7 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
+import { stripVTControlCharacters } from 'node:util';
 import { Text } from 'ink';
 import { FeaturesToolsModal } from '../src/tui/components/modals/FeaturesToolsModal.js';
 import { RagModal } from '../src/tui/components/modals/RagModal.js';
@@ -105,6 +106,53 @@ it('keeps tools visible and selectable in the standard terminal modal size', asy
     await terminal.input('\r');
     assert.deepEqual(selected, ['t2']);
     assert.ok(terminal.output().includes('Second tool'));
+  } finally {
+    terminal.close();
+  }
+});
+
+it('highlights and activates each branch arrow independently', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
+  const regenerated = createRegenerateBranch(turn.chat, turn.assistantMessageId, 'model');
+  const directions: string[] = [];
+  const terminal = await renderTerminal(React.createElement(ChatView, {
+    chatKey: 'branch-hover', chat: regenerated.chat, messages: getActiveBranch(regenerated.chat),
+    isStreaming: false, focused: false, originX: 1, originY: 1, width: 80, height: 20,
+    onEditUserMessage: () => {}, onRegenerateMessage: () => {}, onCopyMessage: () => {},
+    onSwitchBranch: (_id, direction) => { directions.push(direction); },
+  }));
+  try {
+    const rows = stripVTControlCharacters(terminal.output()).split('\n');
+    const row = rows.findIndex((line) => line.includes('←/→'));
+    assert.ok(row >= 0);
+    const label = '[←/→ 2/2]';
+    const start = rows[row]!.indexOf(label);
+    assert.ok(start >= 0);
+    for (let offset = 0; offset < label.length; offset++) {
+      mouseEmitter.emit('mouse', { action: 'motion', button: 3, x: 1, y: 1 });
+      await terminal.flush();
+      terminal.clearOutput();
+      const position = { x: start + offset + 1, y: row + 1 };
+      mouseEmitter.emit('mouse', { action: 'motion', button: 3, ...position });
+      await terminal.flush();
+      const highlights = [...terminal.output().matchAll(/\x1b\[7m([\s\S]*?)\x1b\[(?:27|0)m/g)]
+        .map((match) => stripVTControlCharacters(match[1]!));
+      const char = label[offset]!;
+      const isArrow = char === '←' || char === '→';
+      if (isArrow) {
+        assert.ok(highlights.length > 0);
+        assert.ok(highlights.every((highlight) => highlight === char));
+      } else {
+        assert.deepEqual(highlights, []);
+      }
+      const previousCount = directions.length;
+      for (const action of ['press', 'release'] as const) {
+        mouseEmitter.emit('mouse', { action, button: 0, ...position });
+        await terminal.flush();
+      }
+      assert.equal(directions.length, previousCount + Number(isArrow));
+    }
+    assert.deepEqual(directions, ['prev', 'next']);
   } finally {
     terminal.close();
   }

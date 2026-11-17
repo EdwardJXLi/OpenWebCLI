@@ -39,7 +39,12 @@ export interface RenderedLine {
   openUrl?: string;
   traceKey?: string;
   traceOpen?: boolean;
-  branchNav?: { messageId: string; startCol: number; endCol: number };
+  branchNav?: Array<{
+    messageId: string;
+    direction: 'prev' | 'next';
+    startCol: number;
+    endCol: number;
+  }>;
   hasSpinner?: boolean;
 }
 
@@ -406,11 +411,12 @@ export function ChatView({
         key: `${msg.id}:hdr`,
         msgIdx: idx,
         branchNav: branchLabel
-          ? {
+          ? (['prev', 'next'] as const).map((direction, arrowIdx) => ({
               messageId: msg.id,
-              startCol: branchStartCol,
-              endCol: branchStartCol + branchLabel.length,
-            }
+              direction,
+              startCol: branchStartCol + 2 + arrowIdx * 2,
+              endCol: branchStartCol + 3 + arrowIdx * 2,
+            }))
           : undefined,
         hasSpinner: isGeneratingMsg && !isSelected,
         ansi: `${prefixStyled}${tagStyled}${branchStyled}${ruleStyled}${timeStyled}`,
@@ -803,9 +809,9 @@ export function ChatView({
         let nextHover: HoveredLink | null = null;
         if (localX >= 0 && localX < width && localY >= 1 && localY <= visLen) {
           const line = visibleLinesRef.current[localY - 1];
-          const branchCol = localX - 2;
-          const action = [line?.branchNav, line?.copyButton].find((span) =>
-            span && branchCol >= span.startCol && branchCol < span.endCol);
+          const textCol = localX - 2;
+          const action = [...(line?.branchNav ?? []), line?.copyButton].find((span) =>
+            span && textCol >= span.startCol && textCol < span.endCol);
           const actionSpan =
             action
               ? {
@@ -875,11 +881,9 @@ export function ChatView({
             return;
           }
           if (clickedLine?.branchNav && !isStreaming) {
-            const nav = clickedLine.branchNav;
-            const col = drag.pressLocalX - 2;
-            if (col >= nav.startCol && col < nav.endCol) {
-              const direction = col - nav.startCol === 2 ? 'prev' : 'next';
-              onSwitchBranch(nav.messageId, direction);
+            const nav = clickedLine.branchNav.find((arrow) => col >= arrow.startCol && col < arrow.endCol);
+            if (nav) {
+              onSwitchBranch(nav.messageId, nav.direction);
               return;
             }
           }
