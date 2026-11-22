@@ -31,7 +31,8 @@ import {
   deleteKittyImage, deleteKittyPlacement, placeKittyImage, renderKittyImage, supportsKittyImages,
   type KittyImage,
 } from '../utils/terminalImage.js';
-import { TextInput } from './TextInput.js';
+import { computeVisualLines } from '../utils/multiline.js';
+import { MultilineTextInput } from './MultilineTextInput.js';
 
 export interface RenderedLine {
   key: string;
@@ -849,7 +850,13 @@ export function ChatView({
     canRenderImages,
   ]);
 
-  const viewportHeight = Math.max(4, height - (editingId ? 5 : 3));
+  const editWidth = Math.max(8, innerWidth - 10);
+  const editRows = editingId
+    ? Math.max(1, Math.min(6, height - 6, computeVisualLines(editDraft, editWidth - 1).length))
+    : 1;
+  const viewportHeight = editingId
+    ? Math.max(1, height - editRows - 4)
+    : Math.max(4, height - 3);
   const maxOffset = Math.max(0, renderedLines.length - viewportHeight);
   const clampedOffset = Math.min(scrollOffset, maxOffset);
   const startLine = Math.max(0, renderedLines.length - viewportHeight - clampedOffset);
@@ -1492,22 +1499,25 @@ export function ChatView({
       </Box>
 
       {editingId ? (
-        <Box borderStyle="single" borderColor="yellow" paddingX={1} width={innerWidth} height={3}>
+        <Box borderStyle="single" borderColor="yellow" paddingX={1} width={innerWidth} height={editRows + 2} flexShrink={0}>
           <Text color="yellow" bold>
             Edit:{' '}
           </Text>
-          <Box width={Math.max(8, innerWidth - 10)} height={1}>
-            <TextInput
+          <Box width={editWidth} height={editRows}>
+            <MultilineTextInput
               value={editDraft}
               onChange={setEditDraft}
               onSubmit={(val) => {
-                if (val.trim()) {
-                  onEditUserMessage(editingId, val.trim());
+                const content = val.includes('\n') ? val : val.trim();
+                if (content.trim()) {
+                  onEditUserMessage(editingId, content);
                 }
                 setEditingId(null);
               }}
               focus={focused}
-              maxWidth={Math.max(8, innerWidth - 10)}
+              mode="chat"
+              width={editWidth}
+              height={editRows}
             />
           </Box>
         </Box>

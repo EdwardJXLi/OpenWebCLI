@@ -10,7 +10,8 @@ import {
 } from '../utils/keyboard.js';
 import { getPanelBorderProps } from '../utils/panelTheme.js';
 import { useMouse } from '../utils/useMouse.js';
-import { TextInput } from './TextInput.js';
+import { computeVisualLines } from '../utils/multiline.js';
+import { MultilineTextInput } from './MultilineTextInput.js';
 
 export {
   SLASH_COMMANDS,
@@ -39,6 +40,7 @@ export interface ComposerProps {
   queuedMessages?: QueuedMessage[];
   slashCompletion?: SlashCompletionState | null;
   width: number;
+  maxInputRows?: number;
 }
 
 const MAX_VISIBLE_QUEUE_ROWS = 3;
@@ -54,8 +56,9 @@ export function getComposerHeight(
   value: string,
   attachments: ChatAttachment[],
   queuedCount = 0,
+  inputRows = 1,
 ): number {
-  let height = 3; // top border + input line + bottom border
+  let height = 2 + inputRows;
   if (attachments.length > 0) {
     height += 1;
   }
@@ -66,20 +69,34 @@ export function getComposerHeight(
   return height;
 }
 
-export function Composer({
-  value,
-  onChange,
-  onSubmit,
-  focused,
-  isStreaming,
-  isTemporary = false,
-  reasoningEffort,
-  onToggleReasoningEffort,
-  attachments,
-  queuedMessages = [],
-  slashCompletion,
-  width,
-}: ComposerProps): React.JSX.Element {
+export function getComposerLayout({
+  value, attachments, queuedMessages = [], width, reasoningEffort, onToggleReasoningEffort, maxInputRows = 6,
+}: Pick<ComposerProps, 'value' | 'attachments' | 'queuedMessages' | 'width' | 'reasoningEffort' | 'onToggleReasoningEffort' | 'maxInputRows'>) {
+  const innerWidth = Math.max(16, width - 4);
+  const reasoningLabel = `[Reasoning: ${reasoningEffort ?? 'default'}]`;
+  const reasoningWidth = onToggleReasoningEffort ? Math.min(reasoningLabel.length, innerWidth - 12) : 0;
+  const inputWidth = Math.max(8, innerWidth - 2 - (reasoningWidth ? reasoningWidth + 1 : 0));
+  const inputRows = Math.max(1, Math.min(maxInputRows, computeVisualLines(value, inputWidth - 1).length));
+  return {
+    innerWidth, inputWidth, inputRows, reasoningLabel, reasoningWidth,
+    height: getComposerHeight(value, attachments, queuedMessages.length, inputRows),
+  };
+}
+
+export function Composer(props: ComposerProps): React.JSX.Element {
+  const {
+    value,
+    onChange,
+    onSubmit,
+    focused,
+    isStreaming,
+    isTemporary = false,
+    onToggleReasoningEffort,
+    attachments,
+    queuedMessages = [],
+    slashCompletion,
+    width,
+  } = props;
   const reasoningRef = useRef<DOMElement>(null);
   useMouse((event) => {
     if (event.action !== 'press' || event.button !== 0 || !reasoningRef.current) return;
@@ -107,11 +124,7 @@ export function Composer({
       : 0;
   const matchingCommands = allMatches.slice(visibleStart, visibleStart + maxVisible);
   const activeCommand = activeIndex >= 0 ? allMatches[activeIndex] : undefined;
-  const height = getComposerHeight(value, attachments, queuedMessages.length);
-  const innerWidth = Math.max(16, width - 4);
-  const reasoningLabel = `[Reasoning: ${reasoningEffort ?? 'default'}]`;
-  const reasoningWidth = onToggleReasoningEffort ? Math.min(reasoningLabel.length, innerWidth - 12) : 0;
-  const inputWidth = Math.max(8, innerWidth - 2 - (reasoningWidth ? reasoningWidth + 1 : 0));
+  const { height, innerWidth, inputWidth, inputRows, reasoningLabel, reasoningWidth } = getComposerLayout(props);
   const overflowQueuedCount =
     queuedMessages.length > MAX_VISIBLE_QUEUE_ROWS
       ? queuedMessages.length - (MAX_VISIBLE_QUEUE_ROWS - 1)
@@ -180,12 +193,12 @@ export function Composer({
         </Box>
       )}
 
-      <Box width={innerWidth} height={1}>
+      <Box width={innerWidth} height={inputRows}>
         <Text bold color={focused ? (isTemporary ? 'yellow' : 'cyan') : 'gray'}>
           {'❯ '}
         </Text>
-        <Box width={inputWidth} height={1}>
-          <TextInput
+        <Box width={inputWidth} height={inputRows}>
+          <MultilineTextInput
             value={value}
             onChange={onChange}
             onSubmit={onSubmit}
@@ -199,7 +212,9 @@ export function Composer({
                   : 'Message or /help for shortcuts'
             }
             focus={focused}
-            maxWidth={inputWidth}
+            mode="chat"
+            width={inputWidth}
+            height={inputRows}
           />
         </Box>
         {onToggleReasoningEffort && (

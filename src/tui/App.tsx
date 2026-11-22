@@ -50,9 +50,11 @@ import { ChatView } from './components/ChatView.js';
 import {
   Composer,
   getComposerHeight,
+  getComposerLayout,
   isTypingSlashCommand,
   resolveSlashTabCompletion,
   type QueuedMessage,
+  type ComposerProps,
   type SlashCompletionState,
 } from './components/Composer.js';
 import { Sidebar, type SidebarFilter } from './components/Sidebar.js';
@@ -77,6 +79,7 @@ import {
 } from './utils/clipboard.js';
 import { resolveCtrlCAction, type FocusPane } from './utils/keyboard.js';
 import { isSgrMouseInput, mouseEmitter, type MouseEvent } from './utils/mouse.js';
+import { normalizeNewlines } from './utils/multiline.js';
 import { useTerminalSize } from './utils/useTerminalSize.js';
 
 export type { FocusPane };
@@ -103,13 +106,13 @@ export interface AppProps {
 }
 
 const DEFAULT_TOOLTIP =
-  'Ctrl+K: commands  Ctrl+P: models  Alt+T: reasoning  Ctrl+O: open chat  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
+  'Shift+Enter/Ctrl+J: newline  Ctrl+K: commands  Ctrl+P: models  Alt+T: reasoning  Ctrl+O: open chat  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
 const TEMP_TOOLTIP =
-  'Ctrl+T / /temp: exit temp  Alt+T: reasoning  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
+  'Shift+Enter/Ctrl+J: newline  Ctrl+T / /temp: exit temp  Alt+T: reasoning  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
 const TEMP_ENFORCED_TOOLTIP =
-  'Temporary chat enforced  Alt+T: reasoning  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
+  'Temporary chat enforced  Shift+Enter/Ctrl+J: newline  Alt+T: reasoning  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
 const STREAMING_TOOLTIP =
-  'Ctrl+C / Esc: cancel generation  Enter: queue message  Alt+T: reasoning';
+  'Ctrl+C / Esc: cancel generation  Enter: queue message  Shift+Enter/Ctrl+J: newline  Alt+T: reasoning';
 const NOTICE_TIMEOUT_MS = 4000;
 const REASONING_EFFORTS = ['default', 'low', 'medium', 'high'];
 
@@ -1447,7 +1450,7 @@ export function App({
       const modelMeta = models.find((m) => m.id === modelId);
       const isFirstTurn = getActiveBranch(chatObj).length === 0;
       const baseChat = isFirstTurn
-        ? { ...chatObj, title: text.slice(0, 60) || 'Image', system: systemPrompt || undefined }
+        ? { ...chatObj, title: text.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Image', system: systemPrompt || undefined }
         : chatObj;
       const filesForMsg = msgAttachments ?? attachments;
 
@@ -1492,8 +1495,9 @@ export function App({
 
   const handleSendMessage = useCallback(
     async (rawText: string) => {
-      const text = rawText.trim();
-      if (!text && !attachments.some((attachment) => attachment.type === 'image')) {
+      const normalized = normalizeNewlines(rawText);
+      const text = normalized.includes('\n') ? normalized : normalized.trim();
+      if (!text.trim() && !attachments.some((attachment) => attachment.type === 'image')) {
         if (!streamingRef.current && readyRef.current && !chatLoadingRef.current) {
           const [next, ...rest] = queuedMessagesRef.current;
           if (next) {
@@ -1505,7 +1509,7 @@ export function App({
         return;
       }
 
-      if (text.startsWith('/')) {
+      if (text.startsWith('/') && !text.includes('\n')) {
         const [cmdName, ...rest] = text.split(/\s+/);
         const arg = rest.join(' ').trim();
         setSlashCompletion(null);
@@ -1719,11 +1723,23 @@ export function App({
   const statusHeight = 3;
   // Keep the tooltip row reserved so notices do not shift the layout above it.
   const noticeHeight = 1;
-  const composerHeight = getComposerHeight(
-    composerValue,
+  const composerFixedHeight = getComposerHeight(composerValue, attachments, queuedMessages.length) - 1;
+  const composerProps: ComposerProps = {
+    value: composerValue,
+    onChange: handleComposerChange,
+    onSubmit: (value) => runAction(() => handleSendMessage(value)),
+    focused: focus === 'composer',
+    isStreaming,
+    isTemporary,
+    reasoningEffort: chatParams.reasoning_effort,
+    onToggleReasoningEffort: changeReasoningEffort,
     attachments,
-    queuedMessages.length,
-  );
+    queuedMessages,
+    slashCompletion,
+    width: columns,
+    maxInputRows: Math.max(1, Math.min(6, rows - statusHeight - noticeHeight - 8 - composerFixedHeight)),
+  };
+  const composerHeight = getComposerLayout(composerProps).height;
   const bodyHeight = Math.max(8, rows - statusHeight - composerHeight - noticeHeight);
   const sidebarWidth = sidebarVisible ? Math.min(36, Math.max(26, Math.floor(columns * 0.28))) : 0;
   const chatWidth = Math.max(30, columns - sidebarWidth);
@@ -2363,7 +2379,7 @@ export function App({
               isStreaming={isStreaming}
               isTemporary={isTemporary}
               focused={focus === 'chat'}
-              allowArrowScroll={focus === 'composer' && modal === null}
+              allowArrowScroll={focus === 'composer' && composerValue === '' && modal === null}
               editLastMessageOnUp={focus === 'composer' && composerValue === '' && isReady && !isLoadingChat}
               onStartEditing={() => setFocus('chat')}
               externalScroll={chatScrollRequest}
@@ -2429,20 +2445,7 @@ export function App({
             />}
           </Box>
 
-          <Composer
-            value={composerValue}
-            onChange={handleComposerChange}
-            onSubmit={(val) => runAction(() => handleSendMessage(val))}
-            focused={focus === 'composer'}
-            isStreaming={isStreaming}
-            isTemporary={isTemporary}
-            reasoningEffort={chatParams.reasoning_effort}
-            onToggleReasoningEffort={changeReasoningEffort}
-            attachments={attachments}
-            queuedMessages={queuedMessages}
-            slashCompletion={slashCompletion}
-            width={columns}
-          />
+          <Composer {...composerProps} />
         </>
       )}
 

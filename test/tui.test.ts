@@ -15,6 +15,35 @@ import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import { renderTerminal } from './terminal.js';
 import { clipboardPng, withClipboardHelpers, writeClipboardHelper } from './clipboard.js';
 
+it('keeps a long message edit bounded while resizing and preserves every line when saved', async () => {
+  const content = Array.from({ length: 12 }, (_, index) => `Line ${index + 1}`).join('\n');
+  const turn = appendUserAndAssistant(createEmptyChat(), content, 'model');
+  let edited: string | undefined;
+  const props = {
+    chatKey: 'multiline-edit', chat: turn.chat, messages: getActiveBranch(turn.chat),
+    isStreaming: false, focused: true, width: 60, height: 12,
+    onEditUserMessage: (_id: string, content: string) => { edited = content; },
+    onRegenerateMessage: () => {}, onSwitchBranch: () => {}, onCopyMessage: () => {},
+  };
+  const terminal = await renderTerminal(React.createElement(ChatView, props), 60, 18);
+  const frame = (width: number) => {
+    const output = stripVTControlCharacters(terminal.output());
+    const border = `┌${'─'.repeat(width - 2)}┐`;
+    return output.slice(output.lastIndexOf(border)).trimEnd().split('\n');
+  };
+  try {
+    await terminal.input('\x1b[H');
+    await terminal.input('e');
+    assert.ok(terminal.output().includes('Edit:'));
+    await terminal.rerender(React.createElement(ChatView, { ...props, width: 44, height: 8 }));
+    const lines = frame(44);
+    assert.ok(lines.length <= 8, JSON.stringify(lines));
+    assert.ok(lines.some(line => line.includes('Line 12')));
+    await terminal.input('\r');
+    assert.equal(edited, content);
+  } finally { terminal.close(); }
+});
+
 it('reuses unchanged markdown during navigation and streaming, and refreshes it after resizing', async () => {
   const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
   turn.chat.history.messages[turn.assistantMessageId]!.content = '**First answer**';

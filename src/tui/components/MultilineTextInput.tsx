@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Text, measureElement, useInput, type DOMElement } from 'ink';
+import { Box, Text, measureElement, useInput, usePaste, type DOMElement } from 'ink';
 import {
   copySelectionToClipboard,
   setActiveTextSelection,
@@ -99,6 +99,7 @@ export interface MultilineTextInputProps {
   onSubmit?: (value: string) => void;
   placeholder?: string;
   focus?: boolean;
+  mode?: 'editor' | 'chat';
   width: number;
   height: number;
   scrollRequest?: { seq: number; delta: number };
@@ -117,6 +118,7 @@ export function MultilineTextInput({
   onSubmit,
   placeholder = '',
   focus = true,
+  mode = 'editor',
   width,
   height,
   scrollRequest,
@@ -172,6 +174,13 @@ export function MultilineTextInput({
       setCursorOffset(normalizedValue.length);
     }
   }, [normalizedValue, cursorOffset]);
+
+  useEffect(() => {
+    if (!focus) {
+      setSelection(null);
+      dragRef.current = null;
+    }
+  }, [focus]);
 
   useEffect(() => {
     setScrollTop((prev) =>
@@ -262,6 +271,14 @@ export function MultilineTextInput({
   };
 
   useMouse((evt) => {
+    if (mode === 'chat' && (evt.action === 'wheel_up' || evt.action === 'wheel_down') && boxRef.current) {
+      const rect = measureElement(boxRef.current);
+      if (isPointInInputRect(rect, evt.x, evt.y)) {
+        const delta = evt.action === 'wheel_up' ? -2 : 2;
+        setScrollTop((prev) => Math.max(0, Math.min(visualLines.length - visibleRows, prev + delta)));
+      }
+      return;
+    }
     if (evt.action === 'press' && evt.button === 0) {
       if (!boxRef.current) {
         return;
@@ -332,19 +349,45 @@ export function MultilineTextInput({
 
   const emitChange = (next: string, nextCursor: number) => {
     lastInternalValueRef.current = next;
+    preferredColRef.current = null;
+    setSelection(null);
     onChange(next);
     setCursorOffset(nextCursor);
   };
 
+  const replaceSelection = (text: string) => {
+    const range = selectionRef.current ? normalizeTextSelection(selectionRef.current) : null;
+    const start = range?.start ?? clampedCursor;
+    const end = range?.end ?? clampedCursor;
+    emitChange(normalizedValue.slice(0, start) + text + normalizedValue.slice(end), start + text.length);
+  };
+
+  const moveCursor = (nextOffset: number, extendSelection: boolean) => {
+    if (extendSelection) {
+      const anchor = selectionRef.current?.anchor ?? clampedCursor;
+      setSelection(anchor === nextOffset ? null : { anchor, focus: nextOffset });
+    } else {
+      setSelection(null);
+    }
+    setCursorOffset(nextOffset);
+  };
+
+  usePaste((text) => {
+    if (!focus) return;
+    replaceSelection(normalizeNewlines(text).replace(/\t/g, '  '));
+  }, { isActive: focus });
+
   useInput(
     (input, key) => {
-      if (isSgrMouseInput(input) || key.eventType === 'release') {
+      if (!focus || isSgrMouseInput(input) || key.eventType === 'release') {
         return;
       }
 
       if (key.escape || key.tab) {
         return;
       }
+
+      if (mode === 'chat' && key.ctrl && (input === 'c' || input === 's' || input === 'k')) return;
 
       const lower = input.toLowerCase();
       const isCopyShortcut =
@@ -363,27 +406,30 @@ export function MultilineTextInput({
         return;
       }
 
-      if (
-        (key.ctrl && input === 's') ||
-        (key.return && (key.ctrl || key.meta))
-      ) {
+      const submit = mode === 'chat'
+        ? key.return && !key.shift && !key.meta
+        : (key.ctrl && input === 's') || (key.return && (key.ctrl || key.meta));
+      if (submit) {
+        setSelection(null);
         onSubmit?.(normalizedValue);
         return;
       }
 
       if (key.upArrow) {
+        if (cursorLoc.row === 0) return;
         const targetCol = preferredColRef.current ?? cursorLoc.col;
         preferredColRef.current = targetCol;
         const targetRow = Math.max(0, cursorLoc.row - 1);
-        setCursorOffset(offsetAtVisualPosition(visualLines, targetRow, targetCol));
+        moveCursor(offsetAtVisualPosition(visualLines, targetRow, targetCol), key.shift);
         return;
       }
 
       if (key.downArrow) {
+        if (cursorLoc.row === visualLines.length - 1) return;
         const targetCol = preferredColRef.current ?? cursorLoc.col;
         preferredColRef.current = targetCol;
         const targetRow = Math.min(visualLines.length - 1, cursorLoc.row + 1);
-        setCursorOffset(offsetAtVisualPosition(visualLines, targetRow, targetCol));
+        moveCursor(offsetAtVisualPosition(visualLines, targetRow, targetCol), key.shift);
         return;
       }
 
@@ -391,7 +437,7 @@ export function MultilineTextInput({
         const targetCol = preferredColRef.current ?? cursorLoc.col;
         preferredColRef.current = targetCol;
         const targetRow = Math.max(0, cursorLoc.row - visibleRows);
-        setCursorOffset(offsetAtVisualPosition(visualLines, targetRow, targetCol));
+        moveCursor(offsetAtVisualPosition(visualLines, targetRow, targetCol), key.shift);
         return;
       }
 
@@ -399,47 +445,50 @@ export function MultilineTextInput({
         const targetCol = preferredColRef.current ?? cursorLoc.col;
         preferredColRef.current = targetCol;
         const targetRow = Math.min(visualLines.length - 1, cursorLoc.row + visibleRows);
-        setCursorOffset(offsetAtVisualPosition(visualLines, targetRow, targetCol));
+        moveCursor(offsetAtVisualPosition(visualLines, targetRow, targetCol), key.shift);
         return;
       }
 
       preferredColRef.current = null;
 
-      if (key.return || (!key.ctrl && !key.meta && input === '\n')) {
-        const next =
-          normalizedValue.slice(0, clampedCursor) +
-          '\n' +
-          normalizedValue.slice(clampedCursor);
-        emitChange(next, clampedCursor + 1);
+      if (key.return || (!key.ctrl && !key.meta && input === '\n') || (key.ctrl && input === 'j')) {
+        replaceSelection('\n');
         return;
       }
 
       if (key.leftArrow) {
-        setCursorOffset(prevCodePointOffset(normalizedValue, clampedCursor));
+        const range = !key.shift && selectionRef.current ? normalizeTextSelection(selectionRef.current) : null;
+        moveCursor(range?.start ?? prevCodePointOffset(normalizedValue, clampedCursor), key.shift);
         return;
       }
 
       if (key.rightArrow) {
-        setCursorOffset(nextCodePointOffset(normalizedValue, clampedCursor));
+        const range = !key.shift && selectionRef.current ? normalizeTextSelection(selectionRef.current) : null;
+        moveCursor(range?.end ?? nextCodePointOffset(normalizedValue, clampedCursor), key.shift);
         return;
       }
 
       if (key.home || (key.ctrl && input === 'a')) {
         const currentLine = visualLines[cursorLoc.row];
         if (currentLine) {
-          setCursorOffset(currentLine.startOffset);
+          moveCursor(currentLine.startOffset, key.shift);
         }
         return;
       }
 
       if (key.end || (key.ctrl && input === 'e')) {
-        setCursorOffset(
+        moveCursor(
           offsetAtVisualPosition(visualLines, cursorLoc.row, Number.MAX_SAFE_INTEGER),
+          key.shift,
         );
         return;
       }
 
       if (key.ctrl && input === 'u') {
+        if (mode === 'chat') {
+          emitChange('', 0);
+          return;
+        }
         const lastNewline = normalizedValue.lastIndexOf('\n', clampedCursor - 1);
         const lineStart = lastNewline + 1;
         if (clampedCursor > lineStart) {
@@ -462,6 +511,10 @@ export function MultilineTextInput({
       }
 
       if (key.ctrl && input === 'w') {
+        if (selectionRef.current !== null) {
+          replaceSelection('');
+          return;
+        }
         if (clampedCursor === 0) return;
         const before = normalizedValue.slice(0, clampedCursor);
         const after = normalizedValue.slice(clampedCursor);
@@ -479,6 +532,10 @@ export function MultilineTextInput({
       }
 
       if (key.backspace) {
+        if (selectionRef.current !== null) {
+          replaceSelection('');
+          return;
+        }
         if (clampedCursor > 0) {
           const prevOffset = prevCodePointOffset(normalizedValue, clampedCursor);
           const next =
@@ -489,6 +546,10 @@ export function MultilineTextInput({
       }
 
       if (key.delete) {
+        if (selectionRef.current !== null) {
+          replaceSelection('');
+          return;
+        }
         if (clampedCursor < normalizedValue.length) {
           const nextOffset = nextCodePointOffset(normalizedValue, clampedCursor);
           const next =
@@ -498,16 +559,12 @@ export function MultilineTextInput({
         return;
       }
 
-      if (!key.ctrl && !key.meta && input) {
+      if (!key.ctrl && !key.meta && !key.super && input) {
         const sanitized = normalizeNewlines(input).replace(/\t/g, '  ');
         if (!sanitized) {
           return;
         }
-        const next =
-          normalizedValue.slice(0, clampedCursor) +
-          sanitized +
-          normalizedValue.slice(clampedCursor);
-        emitChange(next, clampedCursor + sanitized.length);
+        replaceSelection(sanitized);
       }
     },
     { isActive: focus },

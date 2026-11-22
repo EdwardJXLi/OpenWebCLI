@@ -237,6 +237,56 @@ it('preserves a composer draft and allows cancelling an edit opened with Up', as
   } finally { terminal.close(); }
 });
 
+it('edits a saved multiline message without losing formatting, attachments, or the original branch', async () => {
+  const original = 'First line\n  Second line\nThird line\n';
+  const turn = appendUserAndAssistant(createEmptyChat(), original, 'model', {
+    files: [{ type: 'file', id: 'attached-file' }],
+  });
+  const { client, requests, saved } = mockClient();
+  saved.set('A', chatRecord('A', turn.chat));
+  const terminal = await renderApp(client, 'A');
+  try {
+    await terminal.input('\x1b[A');
+    assert.equal(requests.length, 0);
+    await terminal.input('\x1b[A');
+    await terminal.input('\x1b[A');
+    await terminal.input('\x1b[F');
+    await terminal.input(' revised');
+    await terminal.input('\x1b[13;2u');
+    await terminal.input('Inserted line');
+    assert.equal(requests.length, 0);
+    await terminal.input('\r');
+    const expected = 'First line\n  Second line revised\nInserted line\nThird line\n';
+    assert.deepEqual(requests[0]?.messages, [{ role: 'user', content: expected }]);
+    const chat = saved.get('A')!.chat;
+    const edited = getActiveBranch(chat).at(-2)!;
+    assert.equal(edited.content, expected);
+    assert.deepEqual(edited.files, [{ type: 'file', id: 'attached-file' }]);
+    assert.equal(chat.history.messages[turn.userMessageId]?.content, original);
+  } finally { terminal.close(); }
+});
+
+it('cancels a pasted multiline message edit without changing the saved message', async () => {
+  const original = 'Original first line\nOriginal second line';
+  const turn = appendUserAndAssistant(createEmptyChat(), original, 'model');
+  const { client, requests, saved } = mockClient();
+  saved.set('A', chatRecord('A', turn.chat));
+  const terminal = await renderApp(client, 'A');
+  try {
+    await terminal.input('\x1b[A');
+    await terminal.input('\x15');
+    await terminal.input('\x1b[200~Replacement\r\n  Indented replacement\x1b[201~');
+    assert.equal(requests.length, 0);
+    await terminal.input('\x1b[27u');
+    await terminal.input('\x03');
+    await send(terminal, 'Follow-up');
+    assert.deepEqual(requests[0]?.messages.filter(message => message.role === 'user'), [
+      { role: 'user', content: original }, { role: 'user', content: 'Follow-up' },
+    ]);
+    assert.equal(saved.get('A')!.chat.history.messages[turn.userMessageId]?.content, original);
+  } finally { terminal.close(); }
+});
+
 it('keeps the composer usable after Up in a new chat or while a response is streaming', async () => {
   const completion = Promise.withResolvers<void>();
   const requests: ChatCompletionRequest[] = [];
@@ -259,6 +309,70 @@ it('keeps the composer usable after Up in a new chat or while a response is stre
     await waitForTerminal(terminal, () => requests.length === 2);
     assert.equal(requests[1]?.messages.at(-1)?.content, 'Queued question');
   } finally { completion.resolve(); await terminal.flush(); terminal.close(); }
+});
+
+it('edits and sends multiline chat drafts while preserving shortcuts and line breaks', async () => {
+  const { client, requests, saved } = mockClient();
+  const terminal = await renderApp(client);
+  try {
+    await terminal.input('First line');
+    await terminal.input('\x1b[13;2u');
+    await terminal.input('Second line');
+    await terminal.input('\n');
+    await terminal.input('Third line');
+    assert.equal(requests.length, 0);
+    await terminal.input('\x1b[A');
+    await terminal.input('\x1b[F');
+    await terminal.input(' revised');
+    await terminal.input('\x0b');
+    assert.ok(terminal.output().includes('Command Palette'));
+    await terminal.input('\x1b[27u');
+    await terminal.input('\r');
+    const expected = 'First line\nSecond line revised\nThird line';
+    assert.deepEqual(requests[0]?.messages, [{ role: 'user', content: expected }]);
+    assert.equal(saved.get('created')!.chat.title, 'First line Second line revised Third line');
+    assert.equal(getActiveBranch(saved.get('created')!.chat)[0]?.content, expected);
+  } finally { terminal.close(); }
+});
+
+it('pastes multiline code literally and keeps a long draft inside the terminal', async () => {
+  const { client, requests } = mockClient();
+  const terminal = await renderApp(client);
+  const prompt = '// Comment\r\n' + Array.from({ length: 12 }, (_, index) => `  code line ${index + 1}`).join('\r\n') + '\r\n';
+  try {
+    terminal.clearOutput();
+    await terminal.input(`\x1b[200~${prompt}\x1b[201~`);
+    assert.equal(requests.length, 0);
+    const rows = stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-30);
+    assert.ok(rows.some(line => line.includes('code line 12')));
+    assert.ok(rows.some(line => line.includes('[Reasoning: default]')));
+    await terminal.input('\r');
+    assert.deepEqual(requests[0]?.messages, [{ role: 'user', content: prompt.replace(/\r\n/g, '\n') }]);
+  } finally { terminal.close(); }
+});
+
+it('queues multiline messages without submitting a partial draft', async () => {
+  const first = Promise.withResolvers<void>();
+  const requests: ChatCompletionRequest[] = [];
+  const { client } = mockClient({
+    runPersistedChatCompletion: async (payload) => {
+      requests.push(payload);
+      if (requests.length === 1) await first.promise;
+      return { mode: 'sse' };
+    },
+  });
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, 'First');
+    await terminal.input('Queued first line');
+    await terminal.input('\x1b\r');
+    await terminal.input('Queued second line');
+    assert.equal(requests.length, 1);
+    await terminal.input('\r');
+    first.resolve();
+    await waitForTerminal(terminal, () => requests.length === 2);
+    assert.equal(requests[1]?.messages.at(-1)?.content, 'Queued first line\nQueued second line');
+  } finally { first.resolve(); await terminal.flush(); terminal.close(); }
 });
 
 for (const temporary of [false, true]) {
