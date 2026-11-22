@@ -122,16 +122,19 @@ describe('markdown renderer', () => {
       startCol: 6,
       endCol: 10,
       url: 'https://example.com/docs',
+      linkIndex: 0,
     });
     assert.deepEqual(lines[0]?.links[1], {
       startCol: 11,
       endCol: 37,
       url: 'https://example.com/docs',
+      clickOnly: true,
     });
     assert.deepEqual(lines[0]?.links[2], {
       startCol: 41,
       endCol: 62,
       url: 'https://openwebui.com',
+      linkIndex: 1,
     });
     assert.ok(lines[0]?.text.includes('\x1b]8;;https://example.com/docs\x07'));
 
@@ -142,6 +145,7 @@ describe('markdown renderer', () => {
         startCol: 7,
         endCol: 33,
         url: 'https://api.example.com/v1',
+        linkIndex: 2,
       },
     ]);
   });

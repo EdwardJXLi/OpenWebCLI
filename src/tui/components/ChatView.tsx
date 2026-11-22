@@ -76,6 +76,13 @@ interface SourceRange {
   items: Array<{ start: number; end: number }>;
 }
 
+interface LinkRange {
+  linkIndex: number;
+  url: string;
+  start: number;
+  end: number;
+}
+
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
 const SPINNER_INTERVAL_MS = 100;
 const FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -290,6 +297,7 @@ export function ChatView({
   const [selection, setSelection] = useState<TextSelection | null>(null);
   const [expandedSources, setExpandedSources] = useState<Set<string>>(new Set());
   const [sourceFocus, setSourceFocus] = useState<{ messageId: string; sourceIdx: number; scrollOffset: number } | null>(null);
+  const [linkFocus, setLinkFocus] = useState<{ messageId: string; linkIndex: number; scrollOffset: number } | null>(null);
   const [traceOverrides, setTraceOverrides] = useState<Map<string, boolean>>(new Map());
   const [imagePreviews, setImagePreviews] = useState<Map<string, { image?: Omit<KittyImage, 'graphics'>; error?: string }>>(new Map());
   const imageRunsRef = useRef(new Map<string, ImageRenderRun>());
@@ -413,6 +421,7 @@ export function ChatView({
     setEditingId(null);
     setExpandedSources(new Set());
     setSourceFocus(null);
+    setLinkFocus(null);
     setTraceOverrides(new Map());
     lastLoadedKeyRef.current = messages.length > 0 ? chatKey : '';
   }, [chatKey]);
@@ -425,7 +434,8 @@ export function ChatView({
     }
   }, [chatKey, messages.length]);
 
-  const { renderedLines, messageRanges, sourceRanges } = useMemo(() => {
+  const { renderedLines, messageRanges, sourceRanges, selectedLinks } = useMemo(() => {
+    const links = new Map<number, LinkRange>();
     const cachedMarkdown = markdownCacheRef.current;
     const previousMarkdown = cachedMarkdown?.chatKey === chatKey && cachedMarkdown.width === contentWidth
       ? cachedMarkdown.entries
@@ -475,6 +485,7 @@ export function ChatView({
         renderedLines: emptyLines,
         messageRanges: [] as Array<{ start: number; end: number }>,
         sourceRanges: new Map<string, SourceRange>(),
+        selectedLinks: [],
       };
     }
 
@@ -720,12 +731,23 @@ export function ChatView({
         nextMarkdown.set(msg.id, { text: displayText, lines: formattedLines });
         const bodyGutter = roleChalk.dim('  │ ');
         formattedLines.forEach((mdLine, lineIdx) => {
+          if (isSelected) {
+            for (const { linkIndex, url } of mdLine.links) {
+              if (linkIndex === undefined) continue;
+              const link = links.get(linkIndex);
+              if (link?.url === url) {
+                link.end = lines.length;
+              } else if (!link && isClickableUrl(url)) {
+                links.set(linkIndex, { linkIndex, url, start: lines.length, end: lines.length });
+              }
+            }
+          }
           const shiftedLinks =
             mdLine.links.length > 0
               ? mdLine.links.map((s) => ({
+                  ...s,
                   startCol: s.startCol + 4,
                   endCol: s.endCol + 4,
-                  url: s.url,
                 }))
               : undefined;
           lines.push({
@@ -830,7 +852,7 @@ export function ChatView({
       lines.push({ key: `${msg.id}:gap`, msgIdx: idx, ansi: '' });
     });
 
-    return { renderedLines: lines, messageRanges: ranges, sourceRanges };
+    return { renderedLines: lines, messageRanges: ranges, sourceRanges, selectedLinks: [...links.values()] };
   }, [
     chatKey,
     messages,
@@ -866,6 +888,10 @@ export function ChatView({
     : undefined;
   const activeSourceIdx = Math.min(sourceFocus?.sourceIdx ?? 0, (activeSourceRange?.items.length ?? 1) - 1);
   const activeSourceItem = activeSourceRange?.items[activeSourceIdx];
+  const activeLinkPosition = focused && !editingId && linkFocus && linkFocus.messageId === selectedMsg?.id
+    ? selectedLinks.findIndex((link) => link.linkIndex === linkFocus.linkIndex)
+    : -1;
+  const activeLink = selectedLinks[activeLinkPosition];
 
   useEffect(() => {
     if (!sourceFocus) return;
@@ -886,6 +912,20 @@ export function ChatView({
     });
   }, [sourceFocus, focused, selectedMsg?.id, activeSourceRange?.start, activeSourceRange?.end,
     activeSourceItem?.start, activeSourceItem?.end, viewportHeight, maxOffset]);
+
+  useEffect(() => {
+    if (!linkFocus) return;
+    if (!activeLink) {
+      setLinkFocus(null);
+      return;
+    }
+    setScrollOffset((offset) => {
+      const currentStart = maxOffset - Math.min(offset, maxOffset);
+      const firstStart = Math.max(0, activeLink.end - viewportHeight + 1);
+      const nextStart = Math.min(activeLink.start, Math.max(firstStart, currentStart));
+      return maxOffset - Math.min(maxOffset, nextStart);
+    });
+  }, [linkFocus, activeLink?.start, activeLink?.end, viewportHeight, maxOffset]);
 
   const visibleLinesRef = useRef(visibleLines);
   visibleLinesRef.current = visibleLines;
@@ -1065,18 +1105,19 @@ export function ChatView({
                   url: '',
                 }
               : undefined;
-          const hitLink =
-            findClickedLink(line, localX) ??
+          const hitLink = findClickedLink(line, localX);
+          const hoverSpan =
+            hitLink ??
             actionSpan ??
             (line?.openUrl
               ? { startCol: 0, endCol: displayWidth(line.ansi), url: line.openUrl }
               : undefined);
-          if (line && hitLink) {
+          if (line && hoverSpan && !hitLink?.clickOnly) {
             nextHover = {
               lineKey: line.key,
-              startCol: hitLink.startCol,
-              endCol: hitLink.endCol,
-              url: hitLink.url,
+              startCol: hoverSpan.startCol,
+              endCol: hoverSpan.endCol,
+              url: hoverSpan.url,
             };
           }
         }
@@ -1303,6 +1344,35 @@ export function ChatView({
         return;
       }
 
+      const toggleLinks = (input === 'l' || input === 'L') && !key.ctrl && !key.meta && !key.super;
+      if (activeLink && linkFocus && (key.escape || toggleLinks)) {
+        setLinkFocus(null);
+        setScrollOffset(linkFocus.scrollOffset);
+        return;
+      }
+      const firstLink = selectedLinks[0];
+      if (focused && toggleLinks && selectedMsg && firstLink) {
+        setSourceFocus(null);
+        setLinkFocus({ messageId: selectedMsg.id, linkIndex: firstLink.linkIndex, scrollOffset: clampedOffset });
+        return;
+      }
+      if (activeLink && (key.upArrow || key.downArrow)) {
+        if (key.upArrow && activeLink.start < startLine) {
+          scrollBy(1);
+        } else if (key.downArrow && activeLink.end >= startLine + viewportHeight) {
+          scrollBy(-1);
+        } else {
+          const nextLink = selectedLinks[activeLinkPosition + (key.upArrow ? -1 : 1)];
+          if (nextLink && linkFocus) {
+            setLinkFocus({ ...linkFocus, linkIndex: nextLink.linkIndex });
+          }
+        }
+        return;
+      }
+      if (activeLink && key.return) {
+        onOpenUrlRef.current?.(activeLink.url);
+        return;
+      }
       if (activeSourceRange && (key.upArrow || key.downArrow)) {
         stepSource(key.upArrow ? -1 : 1);
         return;
@@ -1388,13 +1458,18 @@ export function ChatView({
       }
       if (input === 's') {
         if (selectedMsg?.sources && selectedMsg.sources.length > 0) {
+          const previousOffset = linkFocus?.scrollOffset ?? clampedOffset;
+          if (linkFocus) {
+            setLinkFocus(null);
+            setScrollOffset(previousOffset);
+          }
           if (expandedSources.has(selectedMsg.id)) {
             if (sourceFocus?.messageId === selectedMsg.id) {
               setScrollOffset(sourceFocus.scrollOffset);
             }
             setSourceFocus(null);
           } else {
-            setSourceFocus({ messageId: selectedMsg.id, sourceIdx: 0, scrollOffset: clampedOffset });
+            setSourceFocus({ messageId: selectedMsg.id, sourceIdx: 0, scrollOffset: previousOffset });
           }
           setExpandedSources((prev) => {
             const next = new Set(prev);
@@ -1439,19 +1514,24 @@ export function ChatView({
   const scrollBadge = clampedOffset > 0 ? ` ↑${clampedOffset}` : '';
   const streamBadgeWidth = isStreaming ? (clampedOffset > 0 ? 2 : 1) : 0;
   const footerBudget = Math.max(12, innerWidth - scrollBadge.length - streamBadgeWidth - 1);
-  const footerText = activeSourceRange
+  const sourceHint = selectedMsg?.sources?.length ? ' s:src' : '';
+  const linkHint = selectedLinks.length > 0 ? ' l:links' : '';
+  const messageFooterBudget = footerBudget - sourceHint.length - linkHint.length;
+  const footerText = activeLink
+    ? footerBudget >= 26 ? '↑/↓:links Enter:open l:exit' : '↑/↓ Enter:open'
+    : activeSourceRange
     ? footerBudget >= 33 ? '↑/↓:sources Enter:open s:collapse' : '↑/↓:sources s:collapse'
     : !focused
       ? lastEditableMsgIdx >= 0
         ? '↑:edit last  ↓:scroll  Tab:focus chat'
         : '↑/↓:scroll  Tab:focus chat'
-      : footerBudget >= 70
-        ? '↑/↓:msg j/k:scroll ←/→:branch r:regen e:edit c:copy t:think d:tool s:src'
-        : footerBudget >= 56
-          ? '↑/↓:msg ←/→:branch r:regen e:edit c:copy t:think d:tool'
-          : footerBudget >= 44
-            ? '↑/↓:msg ←/→:ver r:regen e:edit c:copy d:tool'
-            : '↑/↓:msg ←/→ r:regen e:edit';
+      : `↑/↓:msg${sourceHint}${linkHint} ${messageFooterBudget >= 64
+        ? 'j/k:scroll ←/→:branch r:regen e:edit c:copy t:think d:tool'
+        : messageFooterBudget >= 56
+          ? '←/→:branch r:regen e:edit c:copy t:think d:tool'
+          : messageFooterBudget >= 44
+            ? '←/→:ver r:regen e:edit c:copy d:tool'
+            : '←/→ r:regen e:edit'}`;
 
   return (
     <Box
@@ -1470,6 +1550,13 @@ export function ChatView({
           }
           if (activeSourceRange && line.msgIdx === safeMsgIdx && line.sourceIdx === activeSourceIdx) {
             displayAnsi = highlightAnsiSpan(displayAnsi, 4, displayWidth(displayAnsi));
+          }
+          if (activeLink && line.msgIdx === safeMsgIdx && line.links) {
+            for (const link of line.links) {
+              if (link.linkIndex === activeLink.linkIndex && link.url === activeLink.url) {
+                displayAnsi = highlightAnsiSpan(displayAnsi, link.startCol, link.endCol);
+              }
+            }
           }
           if (hoveredLink !== null && hoveredLink.lineKey === line.key) {
             displayAnsi = highlightAnsiSpan(displayAnsi, hoveredLink.startCol, hoveredLink.endCol);

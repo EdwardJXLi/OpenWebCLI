@@ -321,6 +321,109 @@ it('keeps tools visible and selectable in the standard terminal modal size', asy
   }
 });
 
+it('opens each message link once per occurrence and keeps source navigation separate', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'https://example.com/question', 'model');
+  const messages = getActiveBranch(turn.chat);
+  messages[1]!.content = [
+    '[First](https://example.com/same) and [Second](https://example.com/same)',
+    'https://example.com/last [Unsafe](javascript:alert(1))',
+  ].join('\n\n');
+  messages[1]!.sources = [{ source: { name: 'Source', url: 'https://example.com/source' } }];
+  const opened: string[] = [];
+  const terminal = await renderTerminal(React.createElement(ChatView, {
+    chatKey: 'message-links', chat: turn.chat, messages,
+    isStreaming: false, focused: true, originX: 1, originY: 1, width: 80, height: 20,
+    onEditUserMessage: () => {}, onRegenerateMessage: () => {}, onSwitchBranch: () => {}, onCopyMessage: () => {},
+    onOpenUrl: (url) => { opened.push(url); },
+  }));
+  const highlightedText = () => [...terminal.output().matchAll(/\x1b\[7m([\s\S]*?)\x1b\[(?:27|0)m/g)]
+    .map((match) => stripVTControlCharacters(match[1]!));
+  const expectSelected = async (key: string, expected: string) => {
+    terminal.clearOutput();
+    await terminal.input(key);
+    const highlights = highlightedText();
+    assert.ok(highlights.includes(expected), JSON.stringify(highlights));
+    assert.deepEqual(highlights.filter((text) => /First|Second|example\.com\/same/.test(text)), [expected]);
+  };
+  try {
+    assert.ok(terminal.output().includes('l:links'));
+    const rows = stripVTControlCharacters(terminal.output()).split('\n');
+    const row = rows.findIndex((line) => line.includes('First (https://example.com/same)'));
+    assert.ok(row >= 0);
+    mouseEmitter.emit('mouse', { action: 'motion', button: 3, x: rows[row]!.indexOf('First') + 1, y: row + 1 });
+    await terminal.flush();
+    assert.ok(highlightedText().includes('First'));
+    terminal.clearOutput();
+    const urlPosition = { x: rows[row]!.indexOf('(https://example.com/same)') + 2, y: row + 1 };
+    mouseEmitter.emit('mouse', { action: 'motion', button: 3, ...urlPosition });
+    await terminal.flush();
+    assert.ok(!highlightedText().some((text) => text.includes('example.com/same')));
+    for (const action of ['press', 'release'] as const) {
+      mouseEmitter.emit('mouse', { action, button: 0, ...urlPosition });
+      await terminal.flush();
+    }
+    assert.deepEqual(opened, ['https://example.com/same']);
+    opened.length = 0;
+    await expectSelected('l', 'First');
+    await terminal.input('\r');
+    await expectSelected('\x1b[B', 'Second');
+    await terminal.input('\r');
+    await terminal.input('\x1b[B');
+    await terminal.input('\x1b[B');
+    await terminal.input('\r');
+    await expectSelected('\x1b[A', 'Second');
+    await terminal.input('s');
+    await terminal.input('\r');
+    await terminal.input('L');
+    await terminal.input('\r');
+    await terminal.input('l');
+    await terminal.input('\r');
+    assert.deepEqual(opened, [
+      'https://example.com/same', 'https://example.com/same', 'https://example.com/last',
+      'https://example.com/source', 'https://example.com/same',
+    ]);
+  } finally {
+    terminal.close();
+  }
+});
+
+it('scrolls to offscreen and wrapped links, then restores the previous view on Escape', async () => {
+  const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
+  const messages = getActiveBranch(turn.chat);
+  const firstUrl = 'https://example.com/' + 'a'.repeat(300);
+  messages[1]!.content = [
+    `[Opening link with a label that wraps](${firstUrl})`,
+    ...Array.from({ length: 14 }, (_, index) => `Paragraph ${index + 1}`),
+    'https://example.com/end',
+  ].join('\n\n');
+  const opened: string[] = [];
+  const terminal = await renderTerminal(React.createElement(ChatView, {
+    chatKey: 'scrollable-links', chat: turn.chat, messages,
+    isStreaming: false, focused: true, width: 42, height: 11,
+    onEditUserMessage: () => {}, onRegenerateMessage: () => {}, onSwitchBranch: () => {}, onCopyMessage: () => {},
+    onOpenUrl: (url) => { opened.push(url); },
+  }), 42, 11);
+  const frame = () => stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-11).join('\n');
+  try {
+    const initialFrame = frame();
+    assert.ok(initialFrame.includes('Paragraph 14'));
+    await terminal.input('l');
+    assert.ok(frame().includes('Opening link'));
+    await terminal.input('\r');
+    await terminal.input('\x1b[B');
+    assert.ok(frame().includes('https://example.com/end'));
+    await terminal.input('\r');
+    await terminal.input('\x1b[A');
+    assert.ok(frame().includes('Opening link'));
+    await terminal.input('\x1b[27u');
+    assert.equal(frame(), initialFrame);
+    await terminal.input('\r');
+    assert.deepEqual(opened, [firstUrl, 'https://example.com/end']);
+  } finally {
+    terminal.close();
+  }
+});
+
 it('moves keyboard source selection even when the entire list fits on screen', async () => {
   const turn = appendUserAndAssistant(createEmptyChat(), 'Question', 'model');
   const messages = getActiveBranch(turn.chat);

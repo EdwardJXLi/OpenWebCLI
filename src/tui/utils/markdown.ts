@@ -1,13 +1,16 @@
 import chalk from 'chalk';
 import { marked, type Token, type Tokens } from 'marked';
 
-const SGR_OR_OSC_RE = /\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const SGR_OR_OSC_RE = /\x1b\[[0-9;]*m|\x1b\]8;(?:id=(\d+|click-only))?;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+const ANSI_OR_CHAR_RE = new RegExp(String.raw`${SGR_OR_OSC_RE.source}|[\s\S]`, 'gu');
 const BARE_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/g;
 
 export interface MarkdownLinkSpan {
   startCol: number;
   endCol: number;
   url: string;
+  linkIndex?: number;
+  clickOnly?: true;
 }
 
 export interface RenderedMarkdownLine {
@@ -23,6 +26,7 @@ export interface MarkdownCopyButton {
 }
 
 type MarkdownBlockLine = string | Pick<RenderedMarkdownLine, 'text' | 'copyButton'>;
+type RenderLink = (text: string, url: string, urlLabel?: string) => string;
 
 export function isClickableUrl(raw: string): boolean {
   if (!raw || /[\x00-\x1f\x7f]/.test(raw)) {
@@ -40,11 +44,12 @@ export function isClickableUrl(raw: string): boolean {
   }
 }
 
-export function wrapOsc8(text: string, url: string): string {
+export function wrapOsc8(text: string, url: string, linkId?: number | 'click-only'): string {
   if (!isClickableUrl(url) || !text) {
     return text;
   }
-  return `\x1b]8;;${url}\x07${text}\x1b]8;;\x07`;
+  const params = linkId === undefined ? '' : `id=${linkId}`;
+  return `\x1b]8;${params};${url}\x07${text}\x1b]8;;\x07`;
 }
 
 function charWidth(cp: number): number {
@@ -96,18 +101,18 @@ export function wrapAnsiLines(text: string, width: number): string[] {
   const limit = Math.max(2, width);
   const lines: string[] = [];
   const styles = new Map<string, string>();
-  let url = '';
+  let linkOpen = '';
   let line = '';
   let columns = 0;
   const flush = () => {
-    lines.push(line + (url ? '\x1b]8;;\x07' : '') + (styles.size ? '\x1b[0m' : ''));
-    line = [...styles.values()].join('') + (url ? `\x1b]8;;${url}\x07` : '');
+    lines.push(line + (linkOpen ? '\x1b]8;;\x07' : '') + (styles.size ? '\x1b[0m' : ''));
+    line = [...styles.values()].join('') + linkOpen;
     columns = 0;
   };
-  for (const match of text.matchAll(/\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)|[\s\S]/gu)) {
+  for (const match of text.matchAll(ANSI_OR_CHAR_RE)) {
     const token = match[0];
-    if (token.startsWith('\x1b]8;;')) {
-      url = token.slice(5).replace(/\x07$|\x1b\\$/, '');
+    if (match[2] !== undefined) {
+      linkOpen = match[2] ? token : '';
       line += token;
     } else if (token.startsWith('\x1b[')) {
       const codes = token.slice(2, -1).split(';').map(Number);
@@ -149,7 +154,7 @@ export function wrapAnsiLines(text: string, width: number): string[] {
       columns += tokenWidth;
     }
   }
-  lines.push(line + (url ? '\x1b]8;;\x07' : '') + (styles.size ? '\x1b[0m' : ''));
+  lines.push(line + (linkOpen ? '\x1b]8;;\x07' : '') + (styles.size ? '\x1b[0m' : ''));
   return lines;
 }
 
@@ -208,23 +213,34 @@ export function wrapDisplayWidth(str: string, width: number): string[] {
 
 export function extractLineLinkSpans(line: string): MarkdownLinkSpan[] {
   const spans: MarkdownLinkSpan[] = [];
-  const tokenRe = /\x1b\[[0-9;]*m|\x1b\]8;;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+  const tokenRe = new RegExp(SGR_OR_OSC_RE);
   let lastIndex = 0;
   let col = 0;
   let activeUrl = '';
+  let linkId: string | undefined;
   let activeStartCol = 0;
+  const finishSpan = () => {
+    if (activeUrl && col > activeStartCol) {
+      spans.push({
+        startCol: activeStartCol,
+        endCol: col,
+        url: activeUrl,
+        ...(linkId === 'click-only'
+          ? { clickOnly: true }
+          : linkId === undefined ? {} : { linkIndex: Number(linkId) }),
+      });
+    }
+  };
 
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(line)) !== null) {
     if (match.index > lastIndex) {
       col += displayWidth(line.slice(lastIndex, match.index));
     }
-    if (match[1] !== undefined) {
-      const nextUrl = match[1];
-      if (activeUrl && col > activeStartCol) {
-        spans.push({ startCol: activeStartCol, endCol: col, url: activeUrl });
-      }
-      activeUrl = nextUrl;
+    if (match[2] !== undefined) {
+      finishSpan();
+      activeUrl = match[2];
+      linkId = match[1];
       activeStartCol = col;
     }
     lastIndex = tokenRe.lastIndex;
@@ -233,9 +249,7 @@ export function extractLineLinkSpans(line: string): MarkdownLinkSpan[] {
   if (lastIndex < line.length) {
     col += displayWidth(line.slice(lastIndex));
   }
-  if (activeUrl && col > activeStartCol) {
-    spans.push({ startCol: activeStartCol, endCol: col, url: activeUrl });
-  }
+  finishSpan();
 
   return spans;
 }
@@ -287,7 +301,7 @@ export function highlightAnsiSpan(
     return line;
   }
 
-  const tokenRe = /\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+  const tokenRe = new RegExp(SGR_OR_OSC_RE);
   let lastIndex = 0;
   let col = 0;
   let out = '';
@@ -356,7 +370,7 @@ function trimTrailingUrlPunctuation(rawUrl: string): { url: string; trailing: st
   return { url, trailing };
 }
 
-function linkifyCodeLine(line: string): string {
+function linkifyCodeLine(line: string, renderLink: RenderLink): string {
   BARE_URL_RE.lastIndex = 0;
   let lastIndex = 0;
   let out = '';
@@ -367,7 +381,7 @@ function linkifyCodeLine(line: string): string {
     }
     const { url, trailing } = trimTrailingUrlPunctuation(match[0]);
     if (isClickableUrl(url)) {
-      out += wrapOsc8(chalk.green.underline(url), url);
+      out += renderLink(chalk.green.underline(url), url);
     } else {
       out += chalk.green(url);
     }
@@ -419,7 +433,7 @@ function wrapLine(text: string, maxWidth: number): string[] {
   return wrapAnsiLines(out.join('\n'), maxWidth);
 }
 
-function renderInlineTokens(tokens: Token[] | undefined): string {
+function renderInlineTokens(tokens: Token[] | undefined, renderLink: RenderLink): string {
   if (!tokens || tokens.length === 0) {
     return '';
   }
@@ -429,33 +443,33 @@ function renderInlineTokens(tokens: Token[] | undefined): string {
       switch (token.type) {
         case 'text': {
           const t = token as Tokens.Text;
-          return t.tokens ? renderInlineTokens(t.tokens) : t.text;
+          return t.tokens ? renderInlineTokens(t.tokens, renderLink) : t.text;
         }
         case 'strong':
-          return chalk.bold(renderInlineTokens((token as Tokens.Strong).tokens));
+          return chalk.bold(renderInlineTokens((token as Tokens.Strong).tokens, renderLink));
         case 'em':
-          return chalk.italic(renderInlineTokens((token as Tokens.Em).tokens));
+          return chalk.italic(renderInlineTokens((token as Tokens.Em).tokens, renderLink));
         case 'del':
-          return chalk.strikethrough(renderInlineTokens((token as Tokens.Del).tokens));
+          return chalk.strikethrough(renderInlineTokens((token as Tokens.Del).tokens, renderLink));
         case 'codespan': {
           const codeText = (token as Tokens.Codespan).text;
           if (isClickableUrl(codeText)) {
-            return wrapOsc8(chalk.cyan.underline(`\`${codeText}\``), codeText);
+            return renderLink(chalk.cyan.underline(`\`${codeText}\``), codeText);
           }
           return chalk.cyan(`\`${codeText}\``);
         }
         case 'link': {
           const l = token as Tokens.Link;
-          const label = renderInlineTokens(l.tokens) || l.href;
+          const label = renderInlineTokens(l.tokens, renderLink) || l.href;
           if (l.href && label !== l.href) {
-            return `${wrapOsc8(chalk.underline.blue(label), l.href)} ${wrapOsc8(chalk.dim(`(${l.href})`), l.href)}`;
+            return renderLink(chalk.underline.blue(label), l.href, chalk.dim(`(${l.href})`));
           }
-          return wrapOsc8(chalk.underline.blue(label), l.href);
+          return renderLink(chalk.underline.blue(label), l.href);
         }
         case 'image': {
           const img = token as Tokens.Image;
           const text = chalk.dim(`[image: ${img.text || img.href}]`);
-          return img.href ? wrapOsc8(text, img.href) : text;
+          return img.href ? renderLink(text, img.href) : text;
         }
         case 'br':
           return '\n';
@@ -468,7 +482,7 @@ function renderInlineTokens(tokens: Token[] | undefined): string {
     .join('');
 }
 
-function renderList(token: Tokens.List, width: number, depth = 0): MarkdownBlockLine[] {
+function renderList(token: Tokens.List, width: number, renderLink: RenderLink, depth = 0): MarkdownBlockLine[] {
   const lines: MarkdownBlockLine[] = [];
   const indent = '  '.repeat(depth);
 
@@ -487,12 +501,12 @@ function renderList(token: Tokens.List, width: number, depth = 0): MarkdownBlock
 
     for (const child of itemTokens) {
       if (child.type === 'list') {
-        nestedLines.push(...renderList(child as Tokens.List, width, depth + 1));
+        nestedLines.push(...renderList(child as Tokens.List, width, renderLink, depth + 1));
       } else if (child.type === 'text' || child.type === 'paragraph') {
         const sub = (child as Tokens.Text | Tokens.Paragraph).tokens;
-        inlineParts.push(sub ? renderInlineTokens(sub) : (child as Tokens.Text).text);
+        inlineParts.push(sub ? renderInlineTokens(sub, renderLink) : (child as Tokens.Text).text);
       } else {
-        nestedLines.push(...renderBlockTokens([child], Math.max(20, width - 4)));
+        nestedLines.push(...renderBlockTokens([child], Math.max(20, width - 4), renderLink));
       }
     }
 
@@ -513,10 +527,10 @@ function renderList(token: Tokens.List, width: number, depth = 0): MarkdownBlock
   return lines;
 }
 
-function renderTable(token: Tokens.Table, width: number): string[] {
-  const headers = token.header.map((cell) => renderInlineTokens(cell.tokens).trim());
+function renderTable(token: Tokens.Table, width: number, renderLink: RenderLink): string[] {
+  const headers = token.header.map((cell) => renderInlineTokens(cell.tokens, renderLink).trim());
   const rows = token.rows.map((row) =>
-    row.map((cell) => renderInlineTokens(cell.tokens).trim()),
+    row.map((cell) => renderInlineTokens(cell.tokens, renderLink).trim()),
   );
 
   const naturalWidths = headers.map((h, i) => {
@@ -562,7 +576,7 @@ function renderTable(token: Tokens.Table, width: number): string[] {
   ];
 }
 
-function renderBlockTokens(tokens: Token[], width: number): MarkdownBlockLine[] {
+function renderBlockTokens(tokens: Token[], width: number, renderLink: RenderLink): MarkdownBlockLine[] {
   const lines: MarkdownBlockLine[] = [];
 
   for (const token of tokens) {
@@ -571,7 +585,7 @@ function renderBlockTokens(tokens: Token[], width: number): MarkdownBlockLine[] 
         break;
       case 'heading': {
         const h = token as Tokens.Heading;
-        const text = renderInlineTokens(h.tokens);
+        const text = renderInlineTokens(h.tokens, renderLink);
         const prefix = '#'.repeat(h.depth);
         const styled =
           h.depth === 1
@@ -584,7 +598,7 @@ function renderBlockTokens(tokens: Token[], width: number): MarkdownBlockLine[] 
       }
       case 'paragraph': {
         const p = token as Tokens.Paragraph;
-        const rendered = renderInlineTokens(p.tokens);
+        const rendered = renderInlineTokens(p.tokens, renderLink);
         lines.push(...wrapLine(rendered, width), '');
         break;
       }
@@ -606,7 +620,7 @@ function renderBlockTokens(tokens: Token[], width: number): MarkdownBlockLine[] 
           },
         });
         for (const rawCodeLine of codeLines) {
-          for (const codeLine of wrapAnsiLines(linkifyCodeLine(rawCodeLine), codeWidth)) {
+          for (const codeLine of wrapAnsiLines(linkifyCodeLine(rawCodeLine, renderLink), codeWidth)) {
             const padding = ' '.repeat(Math.max(0, codeWidth - displayWidth(codeLine)));
             lines.push(`${chalk.dim('│')} ${codeLine}${padding} ${chalk.dim('│')}`);
           }
@@ -616,7 +630,7 @@ function renderBlockTokens(tokens: Token[], width: number): MarkdownBlockLine[] 
       }
       case 'blockquote': {
         const b = token as Tokens.Blockquote;
-        const inner = renderBlockTokens(b.tokens, Math.max(20, width - 2));
+        const inner = renderBlockTokens(b.tokens, Math.max(20, width - 2), renderLink);
         for (const line of inner) {
           if (line === '' && inner[inner.length - 1] === line) {
             continue;
@@ -635,11 +649,11 @@ function renderBlockTokens(tokens: Token[], width: number): MarkdownBlockLine[] 
         break;
       }
       case 'list': {
-        lines.push(...renderList(token as Tokens.List, width), '');
+        lines.push(...renderList(token as Tokens.List, width, renderLink), '');
         break;
       }
       case 'table': {
-        lines.push(...renderTable(token as Tokens.Table, width), '');
+        lines.push(...renderTable(token as Tokens.Table, width, renderLink), '');
         break;
       }
       case 'hr': {
@@ -666,7 +680,14 @@ export function renderMarkdownLines(markdown: string, width = 80): RenderedMarkd
     return [];
   }
   const tokens = marked.lexer(markdown);
-  const lines = renderBlockTokens(tokens, Math.max(20, width));
+  // Carry link identities and click targets through wrapping.
+  let nextLinkIndex = 0;
+  const renderLink: RenderLink = (text, url, urlLabel) => {
+    const linkIndex = nextLinkIndex++;
+    const label = wrapOsc8(text, url, linkIndex);
+    return urlLabel === undefined ? label : `${label} ${wrapOsc8(urlLabel, url, 'click-only')}`;
+  };
+  const lines = renderBlockTokens(tokens, Math.max(20, width), renderLink);
   while (lines.length > 0 && lines[lines.length - 1] === '') {
     lines.pop();
   }
@@ -682,7 +703,11 @@ export function renderMarkdownLines(markdown: string, width = 80): RenderedMarkd
         endCol: button.endCol - offset,
       } : undefined;
       offset = endCol;
-      return { text, links: extractLineLinkSpans(text), copyButton };
+      return {
+        text: text.replace(/\x1b\]8;id=(?:\d+|click-only);/g, '\x1b]8;;'),
+        links: extractLineLinkSpans(text),
+        copyButton,
+      };
     });
   });
 }
