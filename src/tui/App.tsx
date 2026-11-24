@@ -10,6 +10,8 @@ import {
   createEmptyChat,
   createRegenerateBranch,
   getActiveBranch,
+  getAttachmentKey,
+  getChatContextAttachments,
   getMessageText,
   isImageAttachment,
   normalizeChatObject,
@@ -138,12 +140,7 @@ const PALETTE_COMMANDS: PaletteCommand[] = [
 ];
 
 type ChatSettings = { system: string; params: ChatParams; models: string[] };
-
-function getChatAttachments(chat: ChatObject): ChatAttachment[] {
-  const attachments = [...(chat.files ?? []), ...getActiveBranch(chat).flatMap((message) => message.files ?? [])]
-    .filter((attachment) => !isImageAttachment(attachment));
-  return Array.from(new Map(attachments.map((attachment) => [`${attachment.type}:${attachment.id}`, attachment])).values());
-}
+type PendingMessage = QueuedMessage & { clearedAttachmentKeys: ReadonlySet<string> };
 
 export function App({
   client,
@@ -220,6 +217,7 @@ export function App({
   const noticeTimerRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const draftSeqRef = useRef(0);
   const chatSessionRef = useRef(0);
+  const clearedAttachmentKeysRef = useRef<ReadonlySet<string>>(new Set());
   const imagePasteInFlightRef = useRef(false);
   const imagePasteSeqRef = useRef(0);
   const deletingChatIdsRef = useRef(new Set<string>());
@@ -234,7 +232,7 @@ export function App({
   const streamingRef = useRef(false);
   const generationRunIdRef = useRef(0);
   const shouldDrainQueueRef = useRef(false);
-  const queuedMessagesRef = useRef<QueuedMessage[]>([]);
+  const queuedMessagesRef = useRef<PendingMessage[]>([]);
   const activeChatIdRef = useRef(activeChatId);
   activeChatIdRef.current = activeChatId;
   const temporaryChatIdRef = useRef<string | undefined>(undefined);
@@ -249,7 +247,7 @@ export function App({
 
   const loadImage = useCallback((url: string, signal: AbortSignal) => client.getImageDataUrl(url, signal), [client]);
 
-  const enqueueMessage = useCallback((item: QueuedMessage) => {
+  const enqueueMessage = useCallback((item: PendingMessage) => {
     const next = [...queuedMessagesRef.current, item];
     queuedMessagesRef.current = next;
     setQueuedMessages(next);
@@ -552,7 +550,8 @@ export function App({
           setIsTemporary(false);
           temporaryChatIdRef.current = undefined;
           setActiveChatId(loaded.id);
-          setAttachments(getChatAttachments(normalized));
+          setAttachments([]);
+          clearedAttachmentKeysRef.current = new Set();
           setActiveFolderId(loaded.folder_id ?? null);
           setChatObj(normalized);
           if (normalized.models?.[0]) {
@@ -710,7 +709,8 @@ export function App({
         if (session !== chatSessionRef.current) return;
         renamedTitleRef.current = null;
         setActiveChatId(res.id);
-        setAttachments(getChatAttachments(normalized));
+        setAttachments([]);
+        clearedAttachmentKeysRef.current = new Set();
         setActiveFolderId(resolvedFolderId);
         setIsTemporary(false);
         temporaryChatIdRef.current = undefined;
@@ -829,6 +829,7 @@ export function App({
         }),
       );
       setAttachments([]);
+      clearedAttachmentKeysRef.current = new Set();
       applyDefaultsForModel(
         nextModelId,
         models,
@@ -1013,7 +1014,7 @@ export function App({
       existingChatId: string | undefined,
       assistantMessageId: string,
       modelId: string,
-      msgAttachments?: ChatAttachment[],
+      clearedAttachmentKeys = clearedAttachmentKeysRef.current,
     ) => {
       const runId = ++generationRunIdRef.current;
       shouldDrainQueueRef.current = false;
@@ -1026,9 +1027,6 @@ export function App({
       let persistedChatId = existingChatId;
       const runTemporary = !persistedChatId && isTemporaryRef.current;
       let hadStreamError = false;
-      const parentId = nextChat.history.messages[assistantMessageId]?.parentId;
-      const effectiveAttachments = msgAttachments ??
-        (parentId ? nextChat.history.messages[parentId]?.files : undefined) ?? attachments;
 
       const applyWorkingChat = (incoming: ChatObject) => {
         const renamed = renamedTitleRef.current;
@@ -1067,6 +1065,10 @@ export function App({
           : undefined;
 
         const branch = getActiveBranch(workingChat);
+        const files = getChatContextAttachments(workingChat, branch);
+        for (const key of clearedAttachmentKeys) files.delete(key);
+        for (const file of userNode?.files ?? []) files.set(getAttachmentKey(file), file);
+        const effectiveAttachments = [...files.values()];
         const completionMessages = toCompletionMessages(
           branch,
           systemPrompt,
@@ -1304,7 +1306,6 @@ export function App({
       systemPrompt,
       chatParams,
       features,
-      attachments,
       selectedToolIds,
       selectedFilterIds,
       selectedSkillIds,
@@ -1435,7 +1436,7 @@ export function App({
   ]);
 
   const dispatchUserMessage = useCallback(
-    async (text: string, msgAttachments?: ChatAttachment[]) => {
+    async ({ text, attachments: files, clearedAttachmentKeys }: PendingMessage) => {
       const modelId = resolveActiveModelId();
       if (!modelId) {
         flashNotice('No model selected or available. Press Ctrl+P to pick or refresh models.');
@@ -1452,11 +1453,9 @@ export function App({
       const baseChat = isFirstTurn
         ? { ...chatObj, title: text.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Image', system: systemPrompt || undefined }
         : chatObj;
-      const filesForMsg = msgAttachments ?? attachments;
-
       const appended = appendUserAndAssistant(baseChat, text, modelId, {
         modelName: modelMeta?.name ?? modelId,
-        files: filesForMsg && filesForMsg.length > 0 ? filesForMsg : undefined,
+        files,
       });
 
       setChatObj(appended.chat);
@@ -1465,7 +1464,7 @@ export function App({
         activeChatId,
         appended.assistantMessageId,
         modelId,
-        filesForMsg,
+        clearedAttachmentKeys,
       );
     },
     [
@@ -1474,7 +1473,6 @@ export function App({
       models,
       chatObj,
       systemPrompt,
-      attachments,
       runCompletionOnChat,
       activeChatId,
     ],
@@ -1489,7 +1487,7 @@ export function App({
     queuedMessagesRef.current = rest;
     setQueuedMessages(rest);
     if (next) {
-      void dispatchUserMessage(next.text, next.attachments);
+      void dispatchUserMessage(next);
     }
   }, [isStreaming, queuedMessages, dispatchUserMessage]);
 
@@ -1503,7 +1501,7 @@ export function App({
           if (next) {
             queuedMessagesRef.current = rest;
             setQueuedMessages(rest);
-            await dispatchUserMessage(next.text, next.attachments);
+            await dispatchUserMessage(next);
           }
         }
         return;
@@ -1629,11 +1627,20 @@ export function App({
           case '/logout':
             await handleLogout();
             return;
-          case '/clear-attachments':
+          case '/clear-attachments': {
+            const clearedKeys = new Set(clearedAttachmentKeysRef.current);
+            for (const key of getChatContextAttachments(chatObj).keys()) clearedKeys.add(key);
+            for (const message of queuedMessagesRef.current) {
+              for (const file of message.attachments) {
+                if (!isImageAttachment(file)) clearedKeys.add(getAttachmentKey(file));
+              }
+            }
+            clearedAttachmentKeysRef.current = clearedKeys;
             imagePasteSeqRef.current += 1;
             setAttachments([]);
             flashNotice('Cleared attachments');
             return;
+          }
           case '/export':
             await exportActiveChat(arg || undefined);
             return;
@@ -1659,27 +1666,34 @@ export function App({
 
       setSlashCompletion(null);
       setComposerValue('');
-      setAttachments((prev) => prev.filter((attachment) => !isImageAttachment(attachment)));
+      if (attachments.length > 0) {
+        const submittedAttachments = new Set(attachments);
+        setAttachments((pending) => pending.filter((file) => !submittedAttachments.has(file)));
+        if (clearedAttachmentKeysRef.current.size > 0) {
+          const clearedKeys = new Set(clearedAttachmentKeysRef.current);
+          for (const file of attachments) clearedKeys.delete(getAttachmentKey(file));
+          clearedAttachmentKeysRef.current = clearedKeys;
+        }
+      }
+      const message: PendingMessage = {
+        id: crypto.randomUUID(),
+        text,
+        attachments,
+        clearedAttachmentKeys: clearedAttachmentKeysRef.current,
+      };
 
       if (streamingRef.current || queuedMessagesRef.current.length > 0) {
-        enqueueMessage({
-          id: crypto.randomUUID(),
-          text,
-          attachments: [...attachments],
-        });
+        enqueueMessage(message);
         if (!streamingRef.current) {
           const [next, ...rest] = queuedMessagesRef.current;
           queuedMessagesRef.current = rest;
           setQueuedMessages(rest);
-          if (next) await dispatchUserMessage(next.text, next.attachments);
+          if (next) await dispatchUserMessage(next);
         }
         return;
       }
 
-      await dispatchUserMessage(
-        text,
-        [...attachments],
-      );
+      await dispatchUserMessage(message);
     },
     [
       exit,
@@ -1701,6 +1715,7 @@ export function App({
       resolveActiveModelId,
       enqueueMessage,
       attachments,
+      chatObj,
       dispatchUserMessage,
       initializationError,
       connection.profileName,

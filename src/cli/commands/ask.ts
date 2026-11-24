@@ -8,9 +8,10 @@ import {
   appendUserAndAssistant,
   createEmptyChat,
   getActiveBranch,
+  getAttachmentKey,
+  getChatContextAttachments,
   getMessageReasoning,
   getMessageText,
-  isImageAttachment,
   normalizeChatObject,
   toCompletionMessages,
   updateMessageNode,
@@ -236,12 +237,9 @@ export function registerAskCommand(program: Command): void {
         newAttachments.push({ type: 'collection', id: k });
       }
 
-      const attachments = Array.from(new Map([
-        ...(existingChatObj?.files ?? []).filter((attachment) => !isImageAttachment(attachment)),
-        ...(existingChatObj ? getActiveBranch(existingChatObj).flatMap((node) => node.files ?? []) : [])
-          .filter((attachment) => !isImageAttachment(attachment)),
-        ...newAttachments,
-      ].map((attachment) => [`${attachment.type}:${attachment.id}`, attachment])).values());
+      const chatContext = existingChatObj ? getChatContextAttachments(existingChatObj) : new Map<string, ChatAttachment>();
+      for (const file of newAttachments) chatContext.set(getAttachmentKey(file), file);
+      const attachments = [...chatContext.values()];
 
       const params: ChatParams = { ...existingChatObj?.params, ...paramOverrides };
       if (opts.temperature !== undefined && !Number.isNaN(opts.temperature)) {

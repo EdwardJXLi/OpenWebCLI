@@ -809,6 +809,31 @@ export function isImageAttachment(attachment: ChatAttachment): boolean {
   return /\.(avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp)$/i.test(attachment.name ?? '');
 }
 
+export function getAttachmentKey(attachment: ChatAttachment): string {
+  return `${attachment.type}:${attachment.id}`;
+}
+
+export function getChatContextAttachments(chat: ChatObject, branch = getActiveBranch(chat)): Map<string, ChatAttachment> {
+  const attachments = new Map<string, ChatAttachment>();
+  for (const file of chat.files ?? []) {
+    if (file.type === 'collection') attachments.set(getAttachmentKey(file), file);
+  }
+  if (attachments.size > 0) {
+    // Collections attached to messages follow their branches.
+    for (const message of Object.values(chat.history.messages)) {
+      if (message.role !== 'user') continue;
+      for (const file of message.files ?? []) attachments.delete(getAttachmentKey(file));
+    }
+  }
+  for (const message of branch) {
+    if (message.role !== 'user') continue;
+    for (const file of message.files ?? []) {
+      if (!isImageAttachment(file)) attachments.set(getAttachmentKey(file), file);
+    }
+  }
+  return attachments;
+}
+
 export function getMessageAttachments(message: Pick<ChatMessageNode, 'files' | 'output'>): ChatAttachment[] {
   const attachments = [...(message.files ?? [])];
   for (const [index, item] of (message.output ?? []).entries()) {

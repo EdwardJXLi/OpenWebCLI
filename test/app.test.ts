@@ -376,6 +376,38 @@ it('queues multiline messages without submitting a partial draft', async () => {
 });
 
 for (const temporary of [false, true]) {
+  it(`reuses an uploaded document in ${temporary ? 'temporary' : 'saved'} chat after clearing the composer`, async () => {
+    let uploads = 0;
+    const document = { type: 'file', id: 'document', name: 'report.txt' };
+    const { client, requests, saved } = mockClient({
+      uploadFile: async () => {
+        uploads += 1;
+        return { id: document.id, filename: document.name };
+      },
+    });
+    const terminal = await renderApp(client);
+    try {
+      if (temporary) await send(terminal, '/temp');
+      await send(terminal, '/attach /tmp/report.txt');
+      assert.ok(terminal.output().includes('[File: report.txt]'));
+      terminal.clearOutput();
+      await terminal.input('Summarize this report');
+      await terminal.input('\r');
+      const frame = stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-30).join('\n');
+      assert.match(frame, /📎 Attached: report\.txt/);
+      assert.doesNotMatch(frame, /\[File: report\.txt\]/);
+
+      await send(terminal, 'What does the report conclude?');
+      assert.equal(uploads, 1);
+      assert.deepEqual(requests.map(request => request.files?.map(file => file.id)), [['document'], ['document']]);
+      assert.equal(requests[1]?.user_message?.files, undefined);
+      if (!temporary) {
+        const users = getActiveBranch(saved.get('created')!.chat).filter(message => message.role === 'user');
+        assert.deepEqual(users.map(message => message.files?.map(file => file.id)), [['document'], undefined]);
+      }
+    } finally { terminal.close(); }
+  });
+
   it(`sends an uploaded image only with its original turn in ${temporary ? 'temporary' : 'saved'} chat`, async () => {
     const { client, requests, saved } = mockClient({
       uploadFile: async () => ({ id: 'image-file', filename: 'screenshot.png', meta: { content_type: 'image/png' } }),
@@ -685,7 +717,7 @@ it('cancels superseded chat loads and ignores their late responses', async () =>
   } finally { terminal.close(); }
 });
 
-it('isolates current attachments and restores saved attachments when switching chats', async () => {
+it('isolates drafts and reuses only active-branch documents when switching chats', async () => {
   const { client, requests, saved } = mockClient();
   const terminal = await renderApp(client);
   try {
@@ -695,16 +727,30 @@ it('isolates current attachments and restores saved attachments when switching c
     await terminal.input('\r');
     await send(terminal, 'No private file');
     assert.equal(requests[0]?.files, undefined);
-    saved.get('A')!.chat.files = [
-      { type: 'collection', id: 'saved-kb' },
+    const knowledge = { type: 'collection', id: 'saved-kb' } as const;
+    const document = { type: 'file', id: 'saved-document', name: 'notes.txt' } as const;
+    const otherDocument = { type: 'file', id: 'other-branch', name: 'draft.txt' } as const;
+    const turn = appendUserAndAssistant(createEmptyChat({ model: 'model' }), 'Use these notes', 'model', { files: [document] });
+    const alternate = createEditedUserBranch(turn.chat, turn.userMessageId, 'Use another file', 'model');
+    alternate.chat.history.messages[alternate.userMessageId]!.files = [otherDocument];
+    alternate.chat.history.currentId = turn.assistantMessageId;
+    alternate.chat.files = [
+      knowledge,
+      document,
+      otherDocument,
+      { type: 'file', id: 'unlinked-pdf', name: 'unlinked.pdf' },
       { type: 'image', id: 'pasted-image', url: 'data:image/png;base64,example' },
       { type: 'file', id: 'uploaded-image', name: 'screenshot.png' },
       { type: 'file', id: 'image-metadata', name: 'Screenshot', file: { meta: { content_type: 'image/png' } } },
     ];
+    saved.set('A', chatRecord('A', alternate.chat));
+    terminal.clearOutput();
     await terminal.input('\t');
     await terminal.input('\r');
-    await send(terminal, 'Use saved knowledge');
-    assert.deepEqual(requests[1]?.files, [{ type: 'collection', id: 'saved-kb' }]);
+    await send(terminal, 'Use saved notes and knowledge');
+    assert.deepEqual(requests[1]?.files, [knowledge, document]);
+    assert.equal(requests[1]?.user_message?.files, undefined);
+    assert.doesNotMatch(terminal.output(), /Attached: \[(?:File|KB):/);
   } finally { terminal.close(); }
 });
 
@@ -723,10 +769,14 @@ it('uses the attachment snapshot captured when a prompt was queued', async () =>
     await send(terminal, 'First');
     await send(terminal, 'Queued without attachments');
     await send(terminal, '/attach /tmp/later.txt');
+    await send(terminal, 'Queued with a file');
+    await send(terminal, 'Queued follow-up to the file');
+    await send(terminal, '/clear-attachments');
+    await send(terminal, 'Queued after clearing files');
     first.resolve();
-    await terminal.flush();
-    assert.equal(requests.length, 2);
-    assert.equal(requests[1]?.files, undefined);
+    await waitForTerminal(terminal, () => requests.length === 5);
+    assert.deepEqual(requests.map(request => request.files?.map(file => file.id)), [undefined, undefined, ['file'], ['file'], undefined]);
+    assert.deepEqual(requests.map(request => request.user_message?.files?.map(file => file.id)), [undefined, undefined, ['file'], undefined, undefined]);
   } finally { terminal.close(); }
 });
 

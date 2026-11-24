@@ -112,6 +112,7 @@ describe('ask command', () => {
       params: { temperature: 0.2, top_p: 0.7, seed: 42, reasoning_effort: 'low', think: true },
       files: [
         { type: 'collection', id: 'knowledge' },
+        { type: 'file', id: 'unlinked-pdf', name: 'unlinked.pdf' },
         { type: 'file', id: 'uploaded-image', name: 'screenshot.png' },
       ],
       history: {
