@@ -460,6 +460,51 @@ for (const temporary of [false, true]) {
   });
 }
 
+it('clears attached files with Ctrl+C before arming exit from an empty composer', async () => {
+  const { client, requests } = mockClient();
+  const terminal = await renderApp(client);
+  try {
+    await send(terminal, '/attach /tmp/private.txt');
+    assert.ok(terminal.output().includes('[File: private.txt]'));
+    assert.ok(terminal.output().includes('Esc to clear'));
+
+    terminal.clearOutput();
+    await terminal.input('\x03');
+    assert.match(terminal.output(), /Cleared attachments/);
+    assert.doesNotMatch(terminal.output(), /Press Ctrl\+C again to exit/);
+
+    await terminal.input('\x03');
+    assert.match(terminal.output(), /Press Ctrl\+C again to exit/);
+    await send(terminal, 'Send without the file');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]?.files, undefined);
+  } finally { terminal.close(); }
+});
+
+it('clears a pasted image with Escape while preserving the draft and earlier documents', { skip: process.platform !== 'linux' }, async () => {
+  await withClipboardHelpers(async (directory) => {
+    await writeClipboardHelper(directory, 'wl-paste', `process.stdout.write(Buffer.from('${clipboardPng.toString('base64')}', 'base64'));`);
+    const { client, requests } = mockClient();
+    const terminal = await renderApp(client);
+    try {
+      await send(terminal, '/attach /tmp/private.txt');
+      await send(terminal, 'Read this document');
+      await terminal.input('Summarize the document');
+      await terminal.input('\x16');
+      await waitForTerminal(terminal, () => terminal.output().includes('Attached clipboard-'));
+      terminal.clearOutput();
+      await terminal.input('\x1b');
+      await waitForTerminal(terminal, () => terminal.output().includes('Cleared attachments'));
+
+      await terminal.input('\r');
+      assert.equal(requests.length, 2);
+      assert.deepEqual(requests[1]?.messages.at(-1), { role: 'user', content: 'Summarize the document' });
+      assert.deepEqual(requests[1]?.files?.map(file => file.id), ['file']);
+      assert.equal(requests[1]?.user_message?.files, undefined);
+    } finally { terminal.close(); }
+  });
+});
+
 it('ignores an image read after switching chats and preserves the prompt while paste is pending', { skip: process.platform !== 'linux' }, async () => {
   await withClipboardHelpers(async (directory) => {
     const releasePath = path.join(directory, 'release');

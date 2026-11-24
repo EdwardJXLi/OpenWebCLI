@@ -286,6 +286,12 @@ export function App({
     }, NOTICE_TIMEOUT_MS);
   }, []);
 
+  const clearDraftAttachments = useCallback(() => {
+    imagePasteSeqRef.current += 1;
+    setAttachments([]);
+    flashNotice('Cleared attachments');
+  }, [flashNotice]);
+
   useEffect(
     () => () => {
       clearTimeout(noticeTimerRef.current);
@@ -1531,7 +1537,7 @@ export function App({
             return;
           case '/help':
             flashNotice(
-              'Shortcuts: Ctrl+K palette | Ctrl+P models | Alt+T reasoning | Ctrl+O /open chat in browser | Ctrl+V paste image | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/exit | Esc stop',
+              'Shortcuts: Ctrl+K palette | Ctrl+P models | Alt+T reasoning | Ctrl+O /open chat in browser | Ctrl+V paste image | Ctrl+B sidebar | Ctrl+N new | Ctrl+T temp | Tab focus/complete | Ctrl+C cancel/clear/exit | Esc stop/clear attachments',
             );
             return;
           case '/model':
@@ -1636,9 +1642,7 @@ export function App({
               }
             }
             clearedAttachmentKeysRef.current = clearedKeys;
-            imagePasteSeqRef.current += 1;
-            setAttachments([]);
-            flashNotice('Cleared attachments');
+            clearDraftAttachments();
             return;
           }
           case '/export':
@@ -1715,6 +1719,7 @@ export function App({
       resolveActiveModelId,
       enqueueMessage,
       attachments,
+      clearDraftAttachments,
       chatObj,
       dispatchUserMessage,
       initializationError,
@@ -1906,6 +1911,7 @@ export function App({
         isStreaming,
         focus,
         composerValue,
+        hasDraftAttachments: attachments.length > 0,
         ctrlCPending,
       });
       switch (action) {
@@ -1926,6 +1932,10 @@ export function App({
           clearCtrlCPending();
           setSlashCompletion(null);
           setComposerValue('');
+          break;
+        case 'clear_attachments':
+          clearCtrlCPending();
+          clearDraftAttachments();
           break;
         case 'arm_exit':
           armCtrlCPending();
@@ -1948,8 +1958,9 @@ export function App({
       if (isSgrMouseInput(input) || key.eventType === 'release') {
         return;
       }
-      if (key.escape && isStreaming) {
-        stopGeneration();
+      if (key.escape) {
+        if (isStreaming) stopGeneration();
+        else if (focus === 'composer' && attachments.length > 0) clearDraftAttachments();
         return;
       }
       if (key.ctrl && input === 'x' && queuedMessagesRef.current.length > 0) {

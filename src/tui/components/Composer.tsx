@@ -176,20 +176,27 @@ export function Composer(props: ComposerProps): React.JSX.Element {
 
       {attachments.length > 0 && (
         <Box width={innerWidth} height={1}>
-          <Text wrap="truncate-end">
-            <Text color="magenta" bold>
-              Attached:{' '}
-            </Text>
-            {attachments.map((att) => (
-              <Text
-                key={`${att.type}:${att.id}`}
-                color={att.type === 'collection' ? 'blue' : 'yellow'}
-                bold
-              >
-                [{att.type === 'collection' ? 'KB' : att.type === 'image' ? 'Image' : 'File'}: {att.name ?? att.id}]{' '}
+          <Box flexGrow={1} minWidth={0}>
+            <Text wrap="truncate-end">
+              <Text color="magenta" bold>
+                Attached:{' '}
               </Text>
-            ))}
-          </Text>
+              {attachments.map((att) => (
+                <Text
+                  key={`${att.type}:${att.id}`}
+                  color={att.type === 'collection' ? 'blue' : 'yellow'}
+                  bold
+                >
+                  [{att.type === 'collection' ? 'KB' : att.type === 'image' ? 'Image' : 'File'}: {att.name ?? att.id}]{' '}
+                </Text>
+              ))}
+            </Text>
+          </Box>
+          {focused && !isStreaming && (
+            <Box marginLeft={1} flexShrink={0}>
+              <Text dimColor>Esc to clear</Text>
+            </Box>
+          )}
         </Box>
       )}
 

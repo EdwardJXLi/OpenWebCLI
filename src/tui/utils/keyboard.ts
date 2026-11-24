@@ -5,6 +5,7 @@ export type CtrlCAction =
   | 'cancel_generation'
   | 'focus_composer'
   | 'clear_composer'
+  | 'clear_attachments'
   | 'arm_exit'
   | 'exit';
 
@@ -13,6 +14,7 @@ export interface CtrlCState {
   isStreaming?: boolean;
   focus: FocusPane;
   composerValue: string;
+  hasDraftAttachments?: boolean;
   ctrlCPending: boolean;
 }
 
@@ -28,6 +30,9 @@ export function resolveCtrlCAction(state: CtrlCState): CtrlCAction {
   }
   if (state.composerValue.length > 0) {
     return 'clear_composer';
+  }
+  if (state.hasDraftAttachments) {
+    return 'clear_attachments';
   }
   if (state.ctrlCPending) {
     return 'exit';
