@@ -4,11 +4,24 @@
 
 ## Installation
 
-### Prerequisites
+### Linux binaries
+
+Download `owcli-linux-x64.tar.gz` or `owcli-linux-arm64.tar.gz` from the [latest release](https://github.com/EdwardJXLi/OpenWebCLI/releases/latest).
+
+The binary includes Node.js. It requires glibc 2.28 or newer, `libatomic.so.1`, and `libstdc++.so.6`.
+
+Use the file name for your architecture in the `tar` command.
+
+```sh
+tar -xzf owcli-linux-x64.tar.gz owcli
+install -Dm755 owcli "$HOME/.local/bin/owcli"
+```
+
+Add `~/.local/bin` to your `PATH` if needed.
+
+### Build from source
 
 Install Node.js `22.0.0` or newer.
-
-### Build and Link
 
 ```sh
 npm install

@@ -1,0 +1,87 @@
+name: Build Linux binaries
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCHIVE: owcli-linux-${{ matrix.arch }}.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.14.0'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Package the standalone executable
+        run: |
+          npm ci --omit=dev
+
+          package_dir="$RUNNER_TEMP/openwebcli"
+          mkdir -p "$package_dir"
+          zip -qr "$package_dir/runtime.zip" package.json dist node_modules \
+            -x 'dist/*.d.ts' 'dist/*.map' 'node_modules/.package-lock.json'
+          cp "$(dirname "$(command -v node)")/../LICENSE" "$package_dir/node-LICENSE"
+
+          cd "$package_dir"
+          printf '%s\n' "import './dist/index.js';" > entry.mjs
+          cat > sea.json <<'JSON'
+          {
+            "main": "entry.mjs",
+            "mainFormat": "module",
+            "output": "owcli",
+            "disableExperimentalSEAWarning": true,
+            "useVfs": true,
+            "vfsArchive": "runtime.zip"
+          }
+          JSON
+          node --build-sea sea.json
+          ./owcli --version
+          tar -czf "$RUNNER_TEMP/$ARCHIVE" owcli node-LICENSE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ runner.temp }}/${{ env.ARCHIVE }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+  release:
+    name: Publish Linux binaries
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: owcli-linux-*.tar.gz
+          path: release
+          merge-multiple: true
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            release/owcli-linux-x64.tar.gz release/owcli-linux-arm64.tar.gz
