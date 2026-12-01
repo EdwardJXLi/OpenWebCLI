@@ -620,13 +620,17 @@ for (const newChatAction of ['keyboard', 'mouse'] as const) {
     });
     const terminal = await renderApp(client);
     try {
-      mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
+      mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 11 });
       await terminal.flush();
       assert.equal(loads, 1);
       if (newChatAction === 'keyboard') {
         await terminal.input('\x0e');
       } else {
-        mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 8 });
+        const rows = stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-30);
+        const headingRow = rows.findIndex((row) => row.includes('─ Chats ─'));
+        assert.ok(headingRow >= 0);
+        assert.ok(rows[headingRow + 1]?.includes('+ New Chat'));
+        mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: headingRow + 2 });
         await terminal.flush();
         await terminal.flush();
       }
@@ -694,7 +698,7 @@ it('preserves the previous conversation and draft when loading another chat fail
     await waitForTerminal(terminal, () => terminal.output().includes('CHAT-B'));
     await terminal.flush();
     await terminal.input('Unsent question');
-    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 13 });
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
     await terminal.flush();
     await terminal.flush();
     pending.reject(new Error('Chat unavailable'));
@@ -719,7 +723,7 @@ it('shows loading feedback immediately and keeps a prompt typed while switching 
   try {
     await terminal.flush();
     terminal.clearOutput();
-    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 13 });
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
     await terminal.flush();
     await terminal.flush();
     assert.ok(terminal.output().includes('Loading chat...'), stripVTControlCharacters(terminal.output()));
@@ -747,9 +751,9 @@ it('cancels superseded chat loads and ignores their late responses', async () =>
   const terminal = await renderApp(client);
   await waitForTerminal(terminal, () => terminal.output().includes('CHAT-B'));
   try {
-    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 11 });
     await terminal.flush();
-    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 13 });
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
     await terminal.flush();
     assert.equal(signals.get('A')?.aborted, true);
     assert.equal(signals.get('B')?.aborted, false);

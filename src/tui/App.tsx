@@ -2275,6 +2275,7 @@ export function App({
                 folders={folders}
                 folderChats={folderChats}
                 activeChatId={pendingChat?.id ?? activeChatId}
+                activeDraftFolderId={isReady && !pendingChat && !activeChatId ? activeFolderId : undefined}
                 filter={sidebarFilter}
                 searchQuery={sidebarSearch}
                 focused={focus === 'sidebar'}

@@ -81,6 +81,7 @@ export interface SidebarProps {
   folders: FolderItem[];
   folderChats: Record<string, ChatTitleIdResponse[]>;
   activeChatId?: string;
+  activeDraftFolderId?: string | null;
   filter: SidebarFilter;
   searchQuery: string;
   focused: boolean;
@@ -111,6 +112,7 @@ export function Sidebar({
   folders,
   folderChats,
   activeChatId,
+  activeDraftFolderId,
   filter,
   searchQuery,
   focused,
@@ -212,10 +214,9 @@ export function Sidebar({
       ];
     }
 
-    const out: SidebarRow[] = [newChatRow];
+    const out: SidebarRow[] = [];
 
     if (pinnedChats.length > 0) {
-      out.push({ kind: 'spacer', id: 'spc:pinned' });
       out.push({ kind: 'section', id: 'sec:pinned', label: 'Pinned' });
       for (const chat of pinnedChats) {
         out.push({
@@ -292,29 +293,28 @@ export function Sidebar({
     };
 
     if (folders.length > 0) {
-      out.push({ kind: 'spacer', id: 'spc:folders' });
+      if (out.length > 0) out.push({ kind: 'spacer', id: 'spc:folders' });
       out.push({ kind: 'section', id: 'sec:folders', label: 'Folders' });
       appendFolderTree(null, 0);
     }
 
-    if (rootChats.length > 0) {
-      out.push({ kind: 'spacer', id: 'spc:chats' });
-      out.push({ kind: 'section', id: 'sec:chats', label: 'Chats' });
-      for (const group of groupChatsByDate(rootChats)) {
+    if (out.length > 0) out.push({ kind: 'spacer', id: 'spc:chats' });
+    out.push({ kind: 'section', id: 'sec:chats', label: 'Chats' }, newChatRow);
+
+    for (const group of groupChatsByDate(rootChats)) {
+      out.push({
+        kind: 'section',
+        id: `sec:chats:${group.key}`,
+        label: group.label,
+        muted: true,
+      });
+      for (const chat of group.chats) {
         out.push({
-          kind: 'section',
-          id: `sec:chats:${group.key}`,
-          label: group.label,
-          muted: true,
+          kind: 'chat',
+          id: `root:${chat.id}`,
+          chat,
+          depth: 0,
         });
-        for (const chat of group.chats) {
-          out.push({
-            kind: 'chat',
-            id: `root:${chat.id}`,
-            chat,
-            depth: 0,
-          });
-        }
       }
     }
 
@@ -667,16 +667,19 @@ export function Sidebar({
             const isSelected = focused && actualIdx === safeIndex;
             const maxChars = Math.max(8, innerWidth - 1);
 
-            if (row.kind === 'new_chat') {
+            if (row.kind === 'new_chat' || row.kind === 'new_folder_chat') {
+              const folderRow = row.kind === 'new_folder_chat' ? row : undefined;
+              const isActive = activeDraftFolderId === (folderRow?.folder.id ?? null);
+              const indent = '  '.repeat(folderRow?.depth ?? 0);
               return (
                 <Text
                   key={row.id}
                   inverse={isSelected}
-                  color="green"
+                  color={isActive ? 'cyan' : 'green'}
                   bold
                   wrap="truncate-end"
                 >
-                  + New Chat
+                  {indent}{isActive ? '● ' : '  '}+ New Chat
                 </Text>
               );
             }
@@ -702,21 +705,6 @@ export function Sidebar({
                   wrap="truncate-end"
                 >
                   {`${indent}─ ${row.label} ─`}
-                </Text>
-              );
-            }
-
-            if (row.kind === 'new_folder_chat') {
-              const indent = '  '.repeat(row.depth + 1);
-              return (
-                <Text
-                  key={row.id}
-                  inverse={isSelected}
-                  color="green"
-                  bold
-                  wrap="truncate-end"
-                >
-                  {indent}+ New Chat
                 </Text>
               );
             }

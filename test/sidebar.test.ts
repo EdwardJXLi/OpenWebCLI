@@ -48,6 +48,7 @@ it('reveals folder chats in batches of ten through keyboard navigation', async (
 
     for (const count of [20, 25]) {
       await terminal.input('G');
+      await terminal.input('k');
       terminal.clearOutput();
       await terminal.input('\r');
       assert.deepEqual(renderedChats(terminal.output(), 'CHAT'), items.toReversed().slice(0, count).map(chat => chat.title));
@@ -55,6 +56,7 @@ it('reveals folder chats in batches of ten through keyboard navigation', async (
     }
     assert.deepEqual(selected, []);
     await terminal.input('G');
+    await terminal.input('k');
     await terminal.input('\r');
     assert.deepEqual(selected, [items[0]!.id]);
 
