@@ -40,6 +40,8 @@ describe('OpenWebUIClient image loading', () => {
     await assert.rejects(client.getImageDataUrl('/image'), /HTTP 403/);
     response = new Response('<html>Sign in</html>', { headers: { 'Content-Type': 'text/html' } });
     await assert.rejects(client.getImageDataUrl('/image'), /cannot be previewed/);
+    response = new Response('Invalid image bytes', { headers: { 'Content-Type': 'application/octet-stream' } });
+    await assert.rejects(client.getImageDataUrl('/api/v1/files/image/content'), /cannot be previewed/);
     response = new Response('', { headers: { 'Content-Type': 'image/png' } });
     await assert.rejects(client.getImageDataUrl('/image'), /cannot be previewed/);
   });

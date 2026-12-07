@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { applyResponseStreamEvent } from './chatTree.js';
+import { applyResponseStreamEvent, getImageFormat } from './chatTree.js';
 import { createTemporaryChatId, isTemporaryChatId } from './modelDefaults.js';
 import { parseSseDataPayload, parseSseStream } from './sse.js';
 import type {
@@ -1629,8 +1629,9 @@ export class OpenWebUIClient {
       throw new Error('This image cannot be previewed.');
     }
     const maxBytes = 20 * 1024 * 1024;
+    const sameOrigin = url.origin === new URL(this.baseUrl).origin;
     const response = await this.fetchImpl(url.toString(), {
-      headers: url.origin === new URL(this.baseUrl).origin
+      headers: sameOrigin
         ? this.buildHeaders({ Accept: 'image/*' }, true)
         : { Accept: 'image/*' },
       credentials: 'omit',
@@ -1642,7 +1643,9 @@ export class OpenWebUIClient {
       throw new ApiError(response.status, 'Could not load the image.', response.headers);
     }
     const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-    if (!contentType || !/^image\/(png|jpeg|gif|webp)$/.test(contentType)) {
+    const isUntypedUpload = contentType === 'application/octet-stream' && sameOrigin &&
+      /\/api\/v1\/files\/[^/]+\/content$/.test(url.pathname);
+    if (!isUntypedUpload && !/^image\/(png|jpeg|gif|webp)$/.test(contentType ?? '')) {
       await response.body?.cancel();
       throw new Error('This image cannot be previewed.');
     }
@@ -1667,8 +1670,10 @@ export class OpenWebUIClient {
       await reader.cancel();
       reader.releaseLock();
     }
-    if (size === 0) throw new Error('This image cannot be previewed.');
-    return `data:${contentType};base64,${Buffer.concat(chunks, size).toString('base64')}`;
+    const bytes = Buffer.concat(chunks, size);
+    const format = isUntypedUpload ? getImageFormat(bytes) : undefined;
+    if (size === 0 || (isUntypedUpload && !format)) throw new Error('This image cannot be previewed.');
+    return `data:${format ? `image/${format}` : contentType};base64,${bytes.toString('base64')}`;
   }
 
   async deleteFile(fileId: string): Promise<unknown> {

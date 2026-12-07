@@ -160,7 +160,7 @@ it('copies the entire selected message with c and keeps y as an alias', async ()
 });
 
 for (const zellij of [false, true]) {
-for (const source of ['upload', 'generation', 'tool', 'response'] as const) {
+for (const source of ['paste', 'upload', 'saved upload', 'generation', 'tool', 'response'] as const) {
 it(`expands and collapses ${source} images ${zellij ? 'inside Zellij' : 'in Kitty'} while preserving text selection`, { skip: process.platform === 'win32' }, async () => {
   const previousEnv = { TERM: process.env.TERM, TMUX: process.env.TMUX, STY: process.env.STY, ZELLIJ: process.env.ZELLIJ };
   process.env.TERM = 'xterm-kitty';
@@ -187,13 +187,24 @@ it(`expands and collapses ${source} images ${zellij ? 'inside Zellij' : 'in Kitt
           process.stdout.write(escape + '[38:2:' + color + 'm' + '\u{10eeee}' + String.fromCodePoint(row) + '\u0305\u0305' + escape + '[39m\\n');
         }
       `);
-      const url = source === 'upload' ? `data:image/png;base64,${clipboardPng.toString('base64')}`
+      const url = source === 'paste' ? `data:image/png;base64,${clipboardPng.toString('base64')}`
         : '/api/v1/files/generated/content';
-      const first: ChatAttachment = { type: 'image', id: 'first', name: 'first.png', url: source === 'upload' ? url : `${url}?image=first` };
-      const second: ChatAttachment = { type: 'image', id: 'second', name: 'second.png', url };
+      const first: ChatAttachment = { type: 'image', id: 'first', name: 'first.png', url: source === 'paste' ? url : `${url}?image=first` };
+      const isUpload = source === 'upload' || source === 'saved upload';
+      const uploadId = source === 'saved upload' ? 'b853b1e6-eac4-46ff-98a5-57e410065aa1' : 'second image';
+      const uploadUrl = `https://example.invalid/webui/api/v1/files/${encodeURIComponent(uploadId)}/content`;
+      const contentType = source === 'upload' ? 'application/octet-stream' : 'image/png';
+      const second: ChatAttachment = isUpload
+        ? {
+            type: 'file', id: uploadId, name: 'second.png',
+            url: source === 'saved upload' ? uploadId : undefined,
+            file: { meta: { content_type: contentType } },
+          }
+        : { type: 'image', id: 'second', name: 'second.png', url };
       const files: ChatAttachment[] = [first, { type: 'file', id: 'document', name: 'notes.txt' }, second];
+      const isUserAttachment = source === 'paste' || isUpload;
       const turn = appendUserAndAssistant(createEmptyChat(), 'Describe these', 'model', {
-        files: source === 'upload' ? files : [],
+        files: isUserAttachment ? files : [],
       });
       const assistant = turn.chat.history.messages[turn.assistantMessageId]!;
       if (source === 'tool') {
@@ -205,10 +216,13 @@ it(`expands and collapses ${source} images ${zellij ? 'inside Zellij' : 'in Kitt
         { type: 'image_generation_call', id: 'ig_2', status: 'completed', result: jpegResult },
       ];
       const requests: string[] = [];
-      const client = new OpenWebUIClient({ url: 'https://example.invalid', token: 'test-token', fetchImpl: async (input, init) => {
+      const client = new OpenWebUIClient({ url: 'https://example.invalid/webui', token: 'test-token', fetchImpl: async (input, init) => {
         requests.push(String(input));
         assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer test-token');
-        return new Response(clipboardPng, { headers: { 'Content-Type': 'image/png' } });
+        if (isUpload && String(input) !== uploadUrl) {
+          return new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } });
+        }
+        return new Response(clipboardPng, { headers: { 'Content-Type': contentType } });
       } });
       const copied: string[] = [];
       const viewProps = {
@@ -242,7 +256,7 @@ it(`expands and collapses ${source} images ${zellij ? 'inside Zellij' : 'in Kitt
         }
         const frame = terminal.output().split('\n').slice(-20);
         assert.equal(frame.filter(line => line.includes(firstName)).length, 1);
-        if (source !== 'upload') assert.ok(terminal.output().includes('Generated:'));
+        if (!isUserAttachment) assert.ok(terminal.output().includes('Generated:'));
         await clickAttachment();
         const imageReady = () => zellij ? terminal.output().includes('\x1b_Ga=p,') : terminal.output().includes('\u{10eeee}');
         for (let attempt = 0; attempt < 100 && !imageReady(); attempt += 1) {
@@ -251,7 +265,9 @@ it(`expands and collapses ${source} images ${zellij ? 'inside Zellij' : 'in Kitt
         }
         const currentFrame = terminal.output().split('\n').slice(-20);
         assert.ok(imageReady());
-        assert.deepEqual(requests, source === 'upload' || source === 'response' ? [] : ['https://example.invalid/api/v1/files/generated/content']);
+        const expectedRequests = isUpload ? [uploadUrl]
+          : source === 'paste' || source === 'response' ? [] : ['https://example.invalid/api/v1/files/generated/content'];
+        assert.deepEqual(requests, expectedRequests);
         if (!zellij) assert.ok(currentFrame.some(line => line.includes('\u{10eeee}')));
         assert.ok(currentFrame.some(line => line.includes('Describe these')));
         const imageId = terminal.output().match(/\x1b_Ga=[Tt],[^\x1b]*?i=(\d+)/)?.[1];

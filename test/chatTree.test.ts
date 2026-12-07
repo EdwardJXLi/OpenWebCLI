@@ -25,6 +25,7 @@ describe('chatTree helpers', () => {
       [{ type: 'image', id: 'pasted' }, true],
       [{ type: 'file', id: 'uploaded', name: 'Screenshot', file: { meta: { content_type: 'image/png' } } }, true],
       [{ type: 'file', id: 'legacy', name: 'Screenshot.PNG' }, true],
+      [{ type: 'file', id: 'binary', name: 'Screenshot.png', file: { meta: { content_type: 'application/octet-stream' } } }, true],
       [{ type: 'file', id: 'document', name: 'notes.pdf' }, false],
       [{ type: 'collection', id: 'knowledge', name: 'screenshots.png' }, false],
       [{ type: 'file', id: 'document', name: 'notes.png', file: { meta: { content_type: 'text/plain' } } }, false],

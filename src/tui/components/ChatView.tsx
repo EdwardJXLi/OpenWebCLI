@@ -8,6 +8,7 @@ import {
   getMessageText,
   getMessageToolCalls,
   getSiblingsInfo,
+  isImageAttachment,
 } from '../../api/chatTree.js';
 import type { ChatAttachment, ChatMessageNode, ChatObject, ChatSource } from '../../api/types.js';
 import {
@@ -86,6 +87,14 @@ interface LinkRange {
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
 const SPINNER_INTERVAL_MS = 100;
 const FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function getImagePreviewUrl(attachment: ChatAttachment): string | undefined {
+  if (!isImageAttachment(attachment)) return undefined;
+  const { id, type, url } = attachment;
+  const urlIsFileId = type === 'file' && url === id && FILE_ID_RE.test(id);
+  if (url && !urlIsFileId) return url;
+  return id && id !== '.' && id !== '..' ? `api/v1/files/${encodeURIComponent(id)}/content` : undefined;
+}
 
 function resolveSourceUrl(source: ChatSource | undefined, serverUrl?: string): string {
   const inner = source?.source;
@@ -338,18 +347,18 @@ export function ChatView({
   const useDirectImagePlacements = Boolean(process.env.ZELLIJ);
 
   useEffect(() => {
-    const expanded = new Map<string, ChatAttachment>();
+    const expanded = new Map<string, string>();
     for (const message of messages) {
       getMessageAttachments(message).forEach((attachment, index) => {
         const key = `image:${message.id}:${index}`;
-        if (attachment.type === 'image' && attachment.url && traceOverrides.get(key)) {
-          expanded.set(key, attachment);
-        }
+        if (!traceOverrides.get(key)) return;
+        const url = getImagePreviewUrl(attachment);
+        if (url) expanded.set(key, url);
       });
     }
     const runs = imageRunsRef.current;
     for (const [key, run] of runs) {
-      if (!canRenderImages || expanded.get(key)?.url !== run.url || run.columns !== contentWidth || run.rows !== previewHeight) {
+      if (!canRenderImages || expanded.get(key) !== run.url || run.columns !== contentWidth || run.rows !== previewHeight) {
         run.controller.abort();
         stdout.write(deleteKittyImage(run.imageId));
         runs.delete(key);
@@ -357,10 +366,10 @@ export function ChatView({
       }
     }
     if (!canRenderImages) return;
-    for (const [key, attachment] of expanded) {
+    for (const [key, url] of expanded) {
       if (runs.has(key)) continue;
       const run: ImageRenderRun = {
-        imageId: randomInt(1, 0xffffffff), url: attachment.url!,
+        imageId: randomInt(1, 0xffffffff), url,
         columns: contentWidth, rows: previewHeight, controller: new AbortController(), hasPlacement: false,
       };
       runs.set(key, run);
@@ -555,7 +564,7 @@ export function ChatView({
       const attachments = getMessageAttachments(msg);
       if (attachments.length > 0) {
         attachments.forEach((attachment, fileIdx) => {
-          const canPreview = attachment.type === 'image' && attachment.url;
+          const canPreview = Boolean(getImagePreviewUrl(attachment));
           const name = attachment.name ?? attachment.id ?? 'Image';
           const traceKey = `image:${msg.id}:${fileIdx}`;
           const isOpen = traceOverrides.get(traceKey) ?? false;

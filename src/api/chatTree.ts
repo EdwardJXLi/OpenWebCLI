@@ -803,8 +803,11 @@ export function isImageAttachment(attachment: ChatAttachment): boolean {
   if (attachment.type === 'image') return true;
   if (attachment.type !== 'file') return false;
   const meta = attachment.file?.meta as FileItem['meta'];
-  if (typeof meta?.content_type === 'string') {
-    return meta.content_type.toLowerCase().startsWith('image/');
+  const contentType = typeof meta?.content_type === 'string'
+    ? meta.content_type.split(';', 1)[0]?.trim().toLowerCase()
+    : undefined;
+  if (contentType && contentType !== 'application/octet-stream') {
+    return contentType.startsWith('image/');
   }
   return /\.(avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp)$/i.test(attachment.name ?? '');
 }
@@ -834,15 +837,24 @@ export function getChatContextAttachments(chat: ChatObject, branch = getActiveBr
   return attachments;
 }
 
+const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
+
+export function getImageFormat(bytes: Buffer): 'png' | 'jpeg' | 'gif' | 'webp' | undefined {
+  if (bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return 'png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg';
+  const header = bytes.subarray(0, 12).toString('latin1');
+  if (header.startsWith('GIF87a') || header.startsWith('GIF89a')) return 'gif';
+  if (header.startsWith('RIFF') && header.slice(8) === 'WEBP') return 'webp';
+  return undefined;
+}
+
 export function getMessageAttachments(message: Pick<ChatMessageNode, 'files' | 'output'>): ChatAttachment[] {
   const attachments = [...(message.files ?? [])];
   for (const [index, item] of (message.output ?? []).entries()) {
     const files = [...(item.files ?? [])];
     if (item.type === 'image_generation_call' && item.result) {
       const header = Buffer.from(item.result.slice(0, 16), 'base64');
-      const format = header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff ? 'jpeg'
-        : header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP' ? 'webp'
-        : header.toString('ascii', 0, 3) === 'GIF' ? 'gif' : 'png';
+      const format = getImageFormat(header) ?? 'png';
       files.push({
         type: 'image', id: item.id ?? `image-${index + 1}`,
         name: `image-${index + 1}.${format === 'jpeg' ? 'jpg' : format}`,
