@@ -689,9 +689,14 @@ it('does not let a late chat response overwrite a new draft', async () => {
 
 it('preserves the previous conversation and draft when loading another chat fails', async () => {
   const pending = Promise.withResolvers<ChatResponse>();
+  let firstLoad = true;
   const { client, requests } = mockClient({
     listChats: async () => ['A', 'B'].map(id => ({ id, title: `CHAT-${id}`, created_at: 1, updated_at: 1 })),
-    getChat: async (id) => id === 'A' ? chatRecord(id) : pending.promise,
+    getChat: async (id) => {
+      if (id === 'A' || !firstLoad) return chatRecord(id);
+      firstLoad = false;
+      return pending.promise;
+    },
   });
   const terminal = await renderApp(client, 'A');
   try {
@@ -700,14 +705,20 @@ it('preserves the previous conversation and draft when loading another chat fail
     await terminal.input('Unsent question');
     mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
     await terminal.flush();
-    await terminal.flush();
+    await terminal.input('\x1b[Z');
+    await terminal.input('Question for B');
     pending.reject(new Error('Chat unavailable'));
     await terminal.flush();
     assert.ok(terminal.output().includes('Chat unavailable'));
-    await terminal.input('\x1b[Z');
     await terminal.input('\r');
     assert.equal(requests[0]?.chat_id, 'A');
     assert.ok(requests[0]?.messages.some(message => message.content === 'Unsent question'));
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
+    await terminal.flush();
+    await terminal.flush();
+    await terminal.input('\r');
+    assert.equal(requests[1]?.chat_id, 'B', stripVTControlCharacters(terminal.output()).split('\n').slice(-30).join('\n'));
+    assert.ok(requests[1]?.messages.some(message => message.content === 'Question for B'));
   } finally { terminal.close(); }
 });
 
@@ -800,6 +811,49 @@ it('isolates drafts and reuses only active-branch documents when switching chats
     assert.deepEqual(requests[1]?.files, [knowledge, document]);
     assert.equal(requests[1]?.user_message?.files, undefined);
     assert.doesNotMatch(terminal.output(), /Attached: \[(?:File|KB):/);
+  } finally { terminal.close(); }
+});
+
+it('restores unsent text, selected files, and cleared chat context for each saved chat', async () => {
+  const previousFile = { type: 'file', id: 'previous-file', name: 'previous.txt' } as const;
+  const { chat } = appendUserAndAssistant(createEmptyChat({ model: 'model' }), 'Read this file', 'model', {
+    files: [previousFile],
+  });
+  const { client, requests, saved } = mockClient({
+    listChats: async () => ['A', 'B'].map(id => ({ id, title: `CHAT-${id}`, created_at: 1, updated_at: 1 })),
+    uploadFile: async (filePath) => ({ id: path.basename(filePath), filename: path.basename(filePath) }),
+  });
+  saved.set('A', chatRecord('A', chat));
+  saved.set('B', chatRecord('B'));
+  const terminal = await renderApp(client, 'A');
+  try {
+    await waitForTerminal(terminal, () => terminal.output().includes('Read this file'));
+    await send(terminal, '/clear-attachments');
+    await send(terminal, '/attach /tmp/a.txt');
+    await terminal.input('Draft for A');
+
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
+    await terminal.flush();
+    await terminal.flush();
+    await send(terminal, '/attach /tmp/b.txt');
+    await terminal.input('Draft for B');
+    await terminal.input('\x0e');
+
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 11 });
+    await terminal.flush();
+    await terminal.flush();
+    await terminal.input('\r');
+    assert.equal(requests[0]?.chat_id, 'A', stripVTControlCharacters(terminal.output()).split('\n').slice(-30).join('\n'));
+    assert.equal(requests[0]?.user_message?.content, 'Draft for A');
+    assert.deepEqual(requests[0]?.files?.map(file => file.id), ['a.txt']);
+
+    mouseEmitter.emit('mouse', { action: 'press', button: 0, x: 5, y: 12 });
+    await terminal.flush();
+    await terminal.flush();
+    await terminal.input('\r');
+    assert.equal(requests[1]?.chat_id, 'B');
+    assert.equal(requests[1]?.user_message?.content, 'Draft for B');
+    assert.deepEqual(requests[1]?.files?.map(file => file.id), ['b.txt']);
   } finally { terminal.close(); }
 });
 

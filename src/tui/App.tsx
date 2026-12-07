@@ -141,6 +141,13 @@ const PALETTE_COMMANDS: PaletteCommand[] = [
 
 type ChatSettings = { system: string; params: ChatParams; models: string[] };
 type PendingMessage = QueuedMessage & { clearedAttachmentKeys: ReadonlySet<string> };
+type ChatDraft = {
+  text: string;
+  attachments: ChatAttachment[];
+  clearedAttachmentKeys: ReadonlySet<string>;
+};
+
+const EMPTY_DRAFT: ChatDraft = { text: '', attachments: [], clearedAttachmentKeys: new Set() };
 
 export function App({
   client,
@@ -179,7 +186,6 @@ export function App({
   const [selectedToolIds, setSelectedToolIds] = useState<string[]>([]);
   const [selectedFilterIds, setSelectedFilterIds] = useState<string[]>([]);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
 
   const [rootChats, setRootChats] = useState<ChatTitleIdResponse[]>([]);
   const [pinnedChats, setPinnedChats] = useState<ChatTitleIdResponse[]>([]);
@@ -196,7 +202,8 @@ export function App({
     createEmptyChat({ model: initialModelId ?? connection.defaultModel }),
   );
 
-  const [composerValue, setComposerValue] = useState('');
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const { text: composerValue, attachments } = draft;
   const [slashCompletion, setSlashCompletion] = useState<SlashCompletionState | null>(null);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -217,7 +224,9 @@ export function App({
   const noticeTimerRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const draftSeqRef = useRef(0);
   const chatSessionRef = useRef(0);
-  const clearedAttachmentKeysRef = useRef<ReadonlySet<string>>(new Set());
+  const draftRef = useRef(draft);
+  const draftChatIdRef = useRef<string | undefined>(undefined);
+  const inactiveDraftsRef = useRef(new Map<string | undefined, ChatDraft>());
   const imagePasteInFlightRef = useRef(false);
   const imagePasteSeqRef = useRef(0);
   const deletingChatIdsRef = useRef(new Set<string>());
@@ -240,8 +249,6 @@ export function App({
   isTemporaryRef.current = isTemporary;
   const chatObjRef = useRef(chatObj);
   chatObjRef.current = chatObj;
-  const composerValueRef = useRef(composerValue);
-  composerValueRef.current = composerValue;
   const currentSettingsRef = useRef<ChatSettings>({ system: systemPrompt, params: chatParams, models: selectedModelId ? [selectedModelId] : [] });
   currentSettingsRef.current = { system: systemPrompt, params: chatParams, models: selectedModelId ? [selectedModelId] : [] };
 
@@ -272,10 +279,42 @@ export function App({
     }
   }, [modal, focus, composerValue, clearCtrlCPending]);
 
+  const updateDraft = useCallback((update: (current: ChatDraft) => ChatDraft) => {
+    const next = update(draftRef.current);
+    draftRef.current = next;
+    setDraft(next);
+  }, []);
+
+  const setComposerValue = useCallback((value: React.SetStateAction<string>) => {
+    updateDraft(current => ({
+      ...current,
+      text: typeof value === 'function' ? value(current.text) : value,
+    }));
+  }, [updateDraft]);
+
+  const setAttachments = useCallback((update: (current: ChatAttachment[]) => ChatAttachment[]) => {
+    updateDraft(current => ({ ...current, attachments: update(current.attachments) }));
+  }, [updateDraft]);
+
+  const restoreChatDraft = useCallback((chatId?: string) => {
+    const previousId = draftChatIdRef.current;
+    if (previousId === chatId) return;
+    const drafts = inactiveDraftsRef.current;
+    const previous = draftRef.current;
+    if (previous.text || previous.attachments.length || previous.clearedAttachmentKeys.size) {
+      drafts.set(previousId, previous);
+    }
+    const next = drafts.get(chatId) ?? EMPTY_DRAFT;
+    drafts.delete(chatId);
+    draftChatIdRef.current = chatId;
+    updateDraft(() => next);
+    setSlashCompletion(null);
+  }, [updateDraft]);
+
   const handleComposerChange = useCallback((next: string) => {
     setSlashCompletion(null);
     setComposerValue(next);
-  }, []);
+  }, [setComposerValue]);
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -288,9 +327,9 @@ export function App({
 
   const clearDraftAttachments = useCallback(() => {
     imagePasteSeqRef.current += 1;
-    setAttachments([]);
+    setAttachments(() => []);
     flashNotice('Cleared attachments');
-  }, [flashNotice]);
+  }, [setAttachments, flashNotice]);
 
   useEffect(
     () => () => {
@@ -555,9 +594,9 @@ export function App({
           if (cancelled) return;
           setIsTemporary(false);
           temporaryChatIdRef.current = undefined;
+          draftChatIdRef.current = loaded.id;
+          activeChatIdRef.current = loaded.id;
           setActiveChatId(loaded.id);
-          setAttachments([]);
-          clearedAttachmentKeysRef.current = new Set();
           setActiveFolderId(loaded.folder_id ?? null);
           setChatObj(normalized);
           if (normalized.models?.[0]) {
@@ -687,14 +726,12 @@ export function App({
       chatLoadControllerRef.current = controller;
       draftSeqRef.current += 1;
       const session = ++chatSessionRef.current;
-      const previousDraft = composerValueRef.current;
       chatLoadingRef.current = true;
       setIsLoadingChat(true);
       const title = [...rootChats, ...pinnedChats, ...archivedChats, ...Object.values(folderChats).flat()]
         .find(chat => chat.id === chatId)?.title ?? 'Chat';
       setPendingChat({ id: chatId, title });
-      setComposerValue('');
-      setSlashCompletion(null);
+      restoreChatDraft(chatId);
       try {
         const res = await client.getChat(chatId, controller.signal);
         if (session !== chatSessionRef.current) return;
@@ -714,9 +751,10 @@ export function App({
         }
         if (session !== chatSessionRef.current) return;
         renamedTitleRef.current = null;
+        restoreChatDraft(res.id);
+        inactiveDraftsRef.current.delete(undefined);
+        activeChatIdRef.current = res.id;
         setActiveChatId(res.id);
-        setAttachments([]);
-        clearedAttachmentKeysRef.current = new Set();
         setActiveFolderId(resolvedFolderId);
         setIsTemporary(false);
         temporaryChatIdRef.current = undefined;
@@ -748,7 +786,7 @@ export function App({
         setFocus('composer');
       } catch (err) {
         if (session === chatSessionRef.current) {
-          setComposerValue(current => current || previousDraft);
+          restoreChatDraft(activeChatIdRef.current);
           flashNotice(err instanceof Error ? err.message : 'Failed to load chat');
         }
       } finally {
@@ -778,6 +816,7 @@ export function App({
       applyDefaultsForModel,
       abortActiveGeneration,
       canNavigate,
+      restoreChatDraft,
     ],
   );
 
@@ -792,7 +831,8 @@ export function App({
       chatLoadingRef.current = false;
       setIsLoadingChat(false);
       setPendingChat(null);
-      setComposerValue('');
+      restoreChatDraft();
+      updateDraft(() => EMPTY_DRAFT);
       setSlashCompletion(null);
       const reqSeq = ++draftSeqRef.current;
       const tempAllowed = isTemporaryChatAllowed(user);
@@ -820,6 +860,7 @@ export function App({
         fallbackModelId: initialModelId ?? connection.defaultModel,
       });
 
+      activeChatIdRef.current = undefined;
       setActiveChatId(undefined);
       setActiveFolderId(effectiveFolderId ?? null);
       setIsTemporary(nextTemporary);
@@ -834,8 +875,6 @@ export function App({
           params: chatParams,
         }),
       );
-      setAttachments([]);
-      clearedAttachmentKeysRef.current = new Set();
       applyDefaultsForModel(
         nextModelId,
         models,
@@ -908,6 +947,8 @@ export function App({
       flashNotice,
       abortActiveGeneration,
       canNavigate,
+      restoreChatDraft,
+      updateDraft,
     ],
   );
 
@@ -1020,7 +1061,7 @@ export function App({
       existingChatId: string | undefined,
       assistantMessageId: string,
       modelId: string,
-      clearedAttachmentKeys = clearedAttachmentKeysRef.current,
+      clearedAttachmentKeys = draftRef.current.clearedAttachmentKeys,
     ) => {
       const runId = ++generationRunIdRef.current;
       shouldDrainQueueRef.current = false;
@@ -1061,6 +1102,7 @@ export function App({
           if (generationRunIdRef.current !== runId) return;
           persistedChatId = created.id;
           workingChat = { ...workingChat, id: created.id };
+          draftChatIdRef.current = created.id;
           activeChatIdRef.current = created.id;
           setActiveChatId(created.id);
         }
@@ -1352,7 +1394,7 @@ export function App({
     } finally {
       imagePasteInFlightRef.current = false;
     }
-  }, [flashNotice]);
+  }, [flashNotice, setAttachments]);
 
   const handlePaletteAction = useCallback(
     (actionId: string) => {
@@ -1634,14 +1676,18 @@ export function App({
             await handleLogout();
             return;
           case '/clear-attachments': {
-            const clearedKeys = new Set(clearedAttachmentKeysRef.current);
+            if (chatLoadingRef.current) {
+              flashNotice('Wait for the chat to finish loading.');
+              return;
+            }
+            const clearedKeys = new Set(draftRef.current.clearedAttachmentKeys);
             for (const key of getChatContextAttachments(chatObj).keys()) clearedKeys.add(key);
             for (const message of queuedMessagesRef.current) {
               for (const file of message.attachments) {
                 if (!isImageAttachment(file)) clearedKeys.add(getAttachmentKey(file));
               }
             }
-            clearedAttachmentKeysRef.current = clearedKeys;
+            updateDraft(current => ({ ...current, clearedAttachmentKeys: clearedKeys }));
             clearDraftAttachments();
             return;
           }
@@ -1669,21 +1715,22 @@ export function App({
       }
 
       setSlashCompletion(null);
-      setComposerValue('');
-      if (attachments.length > 0) {
+      updateDraft(current => {
+        if (attachments.length === 0) return { ...current, text: '' };
         const submittedAttachments = new Set(attachments);
-        setAttachments((pending) => pending.filter((file) => !submittedAttachments.has(file)));
-        if (clearedAttachmentKeysRef.current.size > 0) {
-          const clearedKeys = new Set(clearedAttachmentKeysRef.current);
-          for (const file of attachments) clearedKeys.delete(getAttachmentKey(file));
-          clearedAttachmentKeysRef.current = clearedKeys;
-        }
-      }
+        const clearedKeys = new Set(current.clearedAttachmentKeys);
+        for (const file of attachments) clearedKeys.delete(getAttachmentKey(file));
+        return {
+          text: '',
+          attachments: current.attachments.filter(file => !submittedAttachments.has(file)),
+          clearedAttachmentKeys: clearedKeys,
+        };
+      });
       const message: PendingMessage = {
         id: crypto.randomUUID(),
         text,
         attachments,
-        clearedAttachmentKeys: clearedAttachmentKeysRef.current,
+        clearedAttachmentKeys: draftRef.current.clearedAttachmentKeys,
       };
 
       if (streamingRef.current || queuedMessagesRef.current.length > 0) {
@@ -1727,6 +1774,9 @@ export function App({
       updateChatSettings,
       pasteClipboardImage,
       changeReasoningEffort,
+      setComposerValue,
+      setAttachments,
+      updateDraft,
     ],
   );
 
@@ -2361,6 +2411,7 @@ export function App({
                     try {
                       await client.deleteChat(id);
                       if (id === activeChatIdRef.current) startNewChat();
+                      inactiveDraftsRef.current.delete(id);
                       await refreshSidebarRef.current();
                     } finally {
                       deletingChatIdsRef.current.delete(id);
