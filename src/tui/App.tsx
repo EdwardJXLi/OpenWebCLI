@@ -108,18 +108,21 @@ export interface AppProps {
 }
 
 const DEFAULT_TOOLTIP =
-  'Shift+Enter/Ctrl+J: newline  Ctrl+K: commands  Ctrl+P: models  Alt+T: reasoning  Ctrl+O: open chat  Ctrl+T: temp  Ctrl+B: sidebar  Ctrl+N: new';
+  'Ctrl+B: chats  Ctrl+K: commands  Shift+Enter/Ctrl+J: newline  Ctrl+P: models  Alt+T: reasoning  Ctrl+O: open chat  Ctrl+T: temp  Ctrl+N: new';
 const TEMP_TOOLTIP =
-  'Shift+Enter/Ctrl+J: newline  Ctrl+T / /temp: exit temp  Alt+T: reasoning  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
+  'Ctrl+B: chats  Ctrl+K: commands  Shift+Enter/Ctrl+J: newline  Ctrl+T / /temp: exit temp  Alt+T: reasoning  Ctrl+P: models';
 const TEMP_ENFORCED_TOOLTIP =
-  'Temporary chat enforced  Shift+Enter/Ctrl+J: newline  Alt+T: reasoning  Ctrl+K: commands  Ctrl+P: models  Ctrl+B: sidebar';
+  'Temporary chat enforced  Ctrl+B: chats  Ctrl+K: commands  Shift+Enter/Ctrl+J: newline  Alt+T: reasoning  Ctrl+P: models';
 const STREAMING_TOOLTIP =
   'Ctrl+C / Esc: cancel generation  Enter: queue message  Shift+Enter/Ctrl+J: newline  Alt+T: reasoning';
 const NOTICE_TIMEOUT_MS = 4000;
+// The Open WebUI search and archived chat routes return up to 60 chats per page.
+const CHAT_HISTORY_PAGE_SIZE = 60;
 const REASONING_EFFORTS = ['default', 'low', 'medium', 'high'];
 
 const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'new_chat', label: 'New Chat', shortcut: 'Ctrl+N' },
+  { id: 'find_chats', label: 'Find chats' },
   { id: 'open_chat', label: 'Open Chat in Open WebUI', shortcut: 'Ctrl+O' },
   { id: 'toggle_temp', label: 'Toggle Temporary Chat', shortcut: 'Ctrl+T' },
   { id: 'models', label: 'Select Model', shortcut: 'Ctrl+P' },
@@ -141,6 +144,12 @@ const PALETTE_COMMANDS: PaletteCommand[] = [
 
 type ChatSettings = { system: string; params: ChatParams; models: string[] };
 type PendingMessage = QueuedMessage & { clearedAttachmentKeys: ReadonlySet<string> };
+type SidebarHistory = {
+  key: string;
+  chats: ChatTitleIdResponse[];
+  nextPage?: number;
+  loading: boolean;
+};
 type ChatDraft = {
   text: string;
   attachments: ChatAttachment[];
@@ -165,6 +174,9 @@ export function App({
   const [sidebarVisible, setSidebarVisible] = useState(columns >= 90);
   const [sidebarFilter, setSidebarFilter] = useState<SidebarFilter>('all');
   const [sidebarSearch, setSidebarSearch] = useState('');
+  const [sidebarSearching, setSidebarSearching] = useState(false);
+  const sidebarQuery = sidebarSearch.trim();
+  const historyKey = sidebarQuery ? `search:${sidebarQuery}` : sidebarFilter === 'archived' ? 'archived' : undefined;
 
   const [isReady, setIsReady] = useState(false);
   const [initializationError, setInitializationError] = useState<string | null>(null);
@@ -190,7 +202,8 @@ export function App({
 
   const [rootChats, setRootChats] = useState<ChatTitleIdResponse[]>([]);
   const [pinnedChats, setPinnedChats] = useState<ChatTitleIdResponse[]>([]);
-  const [archivedChats, setArchivedChats] = useState<ChatTitleIdResponse[]>([]);
+  const [sidebarHistory, setSidebarHistory] = useState<SidebarHistory>();
+  const visibleHistory = sidebarHistory?.key === historyKey ? sidebarHistory : undefined;
   const [folders, setFolders] = useState<FolderItem[]>([]);
   const [folderChats, setFolderChats] = useState<Record<string, ChatTitleIdResponse[]>>({});
 
@@ -235,6 +248,7 @@ export function App({
   const chatLoadControllerRef = useRef<AbortController | null>(null);
   const readyRef = useRef(false);
   const sidebarRequestRef = useRef(0);
+  const historyRequestRef = useRef<number | undefined>(undefined);
   const refreshSidebarRef = useRef<() => Promise<void>>(async () => {});
   const renamedTitleRef = useRef<{ chatId: string; title: string } | null>(null);
   const settingsSaveRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -464,20 +478,41 @@ export function App({
     [connection.url, flashNotice],
   );
 
+  const loadHistoryPage = useCallback(async (page: number) => {
+    if (!historyKey || (page > 1 && historyRequestRef.current === sidebarRequestRef.current)) return;
+    const requestId = ++sidebarRequestRef.current;
+    historyRequestRef.current = requestId;
+    setSidebarHistory((current) => current?.key === historyKey
+      ? { ...current, loading: true }
+      : { key: historyKey, chats: [], loading: true });
+    try {
+      const chats = sidebarQuery
+        ? await client.searchChats(sidebarQuery, page)
+        : await client.listArchivedChats(page);
+      if (sidebarRequestRef.current !== requestId) return;
+      setSidebarHistory((current) => {
+        const previous = page > 1 && current?.key === historyKey ? current.chats : [];
+        return {
+          key: historyKey,
+          chats: [...new Map([...previous, ...chats].map((chat) => [chat.id, chat])).values()],
+          nextPage: chats.length >= CHAT_HISTORY_PAGE_SIZE ? page + 1 : undefined,
+          loading: false,
+        };
+      });
+    } catch (err) {
+      if (sidebarRequestRef.current !== requestId) return;
+      setSidebarHistory((current) => current?.key === historyKey ? { ...current, loading: false } : current);
+      flashNotice(err instanceof Error ? err.message : 'Failed to load chats');
+    } finally {
+      if (historyRequestRef.current === requestId) historyRequestRef.current = undefined;
+    }
+  }, [client, flashNotice, historyKey, sidebarQuery]);
+
   const refreshSidebar = useCallback(async () => {
+    if (historyKey) return loadHistoryPage(1);
     const requestId = ++sidebarRequestRef.current;
     const isCurrent = () => sidebarRequestRef.current === requestId;
     try {
-      if (sidebarSearch.trim()) {
-        const results = await client.searchChats(sidebarSearch.trim());
-        if (isCurrent()) setRootChats(results);
-        return;
-      }
-      if (sidebarFilter === 'archived') {
-        const archived = await client.listArchivedChats(1);
-        if (isCurrent()) setArchivedChats(archived);
-        return;
-      }
       if (sidebarFilter === 'pinned') {
         const pinned = await client.listPinnedChats();
         if (isCurrent()) setPinnedChats(pinned);
@@ -515,7 +550,7 @@ export function App({
     } catch (err) {
       if (isCurrent()) flashNotice(err instanceof Error ? err.message : 'Failed to load chats');
     }
-  }, [client, sidebarFilter, sidebarSearch, flashNotice]);
+  }, [client, sidebarFilter, historyKey, loadHistoryPage, flashNotice]);
   refreshSidebarRef.current = refreshSidebar;
 
   const applyDefaultsForModel = useCallback(
@@ -673,12 +708,12 @@ export function App({
 
   useEffect(() => {
     sidebarRequestRef.current += 1;
-    const timer = setTimeout(() => void refreshSidebar(), sidebarSearch.trim() ? 200 : 0);
+    const timer = setTimeout(() => void refreshSidebar(), sidebarQuery ? 200 : 0);
     return () => {
       clearTimeout(timer);
       sidebarRequestRef.current += 1;
     };
-  }, [refreshSidebar, sidebarSearch]);
+  }, [refreshSidebar, sidebarQuery]);
 
   const abortActiveGeneration = useCallback(() => {
     generationRunIdRef.current += 1;
@@ -733,7 +768,7 @@ export function App({
       const session = ++chatSessionRef.current;
       chatLoadingRef.current = true;
       setIsLoadingChat(true);
-      const title = [...rootChats, ...pinnedChats, ...archivedChats, ...Object.values(folderChats).flat()]
+      const title = [...rootChats, ...pinnedChats, ...(visibleHistory?.chats ?? []), ...Object.values(folderChats).flat()]
         .find(chat => chat.id === chatId)?.title ?? 'Chat';
       setPendingChat({ id: chatId, title });
       restoreChatDraft(chatId);
@@ -809,7 +844,7 @@ export function App({
       folderChats,
       rootChats,
       pinnedChats,
-      archivedChats,
+      visibleHistory,
       folders,
       selectedModelId,
       connection.defaultModel,
@@ -1401,12 +1436,25 @@ export function App({
     }
   }, [flashNotice, setAttachments]);
 
+  const toggleSidebar = useCallback(() => {
+    setSidebarVisible(!sidebarVisible);
+    if (sidebarVisible && focus === 'sidebar') {
+      setSidebarSearching(false);
+      setFocus('composer');
+    }
+  }, [focus, sidebarVisible]);
+
   const handlePaletteAction = useCallback(
     (actionId: string) => {
       setModal(null);
       switch (actionId) {
         case 'new_chat':
           startNewChat();
+          break;
+        case 'find_chats':
+          setSidebarVisible(true);
+          setFocus('sidebar');
+          setSidebarSearching(true);
           break;
         case 'open_chat':
           runAction(openActiveChat);
@@ -1451,7 +1499,7 @@ export function App({
           runAction(handleLogout);
           break;
         case 'toggle_sidebar':
-          setSidebarVisible((v) => !v);
+          toggleSidebar();
           break;
         case 'export':
           runAction(() => exportActiveChat());
@@ -1462,7 +1510,7 @@ export function App({
           break;
       }
     },
-    [startNewChat, openActiveChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout, runAction, pasteClipboardImage, changeReasoningEffort],
+    [startNewChat, openActiveChat, toggleTemporaryChat, exportActiveChat, exit, abortActiveGeneration, handleLogout, runAction, pasteClipboardImage, changeReasoningEffort, toggleSidebar],
   );
 
   const resolveActiveModelId = useCallback((): string | undefined => {
@@ -2083,13 +2131,7 @@ export function App({
         return;
       }
       if (key.ctrl && input === 'b') {
-        setSidebarVisible((v) => {
-          const next = !v;
-          if (!next && focus === 'sidebar') {
-            setFocus('composer');
-          }
-          return next;
-        });
+        toggleSidebar();
         return;
       }
       if (key.ctrl && input === 'n') {
@@ -2334,19 +2376,30 @@ export function App({
               <Sidebar
                 rootChats={rootChats}
                 pinnedChats={pinnedChats}
-                archivedChats={archivedChats}
+                historyChats={visibleHistory?.chats ?? []}
+                loadingHistory={Boolean(historyKey && (!visibleHistory || visibleHistory.loading))}
+                hasMoreHistory={visibleHistory?.nextPage !== undefined}
                 folders={folders}
                 folderChats={folderChats}
                 activeChatId={pendingChat?.id ?? activeChatId}
                 activeDraftFolderId={isReady && !pendingChat && !activeChatId ? activeFolderId : undefined}
                 filter={sidebarFilter}
                 searchQuery={sidebarSearch}
+                searching={sidebarSearching}
                 focused={focus === 'sidebar'}
                 externalMouse={sidebarMouseRequest}
                 width={sidebarWidth}
                 height={bodyHeight}
-                onChangeFilter={setSidebarFilter}
+                onChangeFilter={(filter) => {
+                  setSidebarFilter(filter);
+                  setSidebarSearch('');
+                  setSidebarSearching(false);
+                }}
+                onSearchFocusChange={setSidebarSearching}
                 onSearchChange={setSidebarSearch}
+                onLoadMoreHistory={() => {
+                  if (visibleHistory?.nextPage !== undefined) void loadHistoryPage(visibleHistory.nextPage);
+                }}
                 onSelectChat={(id) => void loadChat(id)}
                 onToggleFolder={(folder) => {
                   const nextExpanded = !(folder.is_expanded ?? false);

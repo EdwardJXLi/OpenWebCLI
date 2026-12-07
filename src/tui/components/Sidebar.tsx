@@ -56,6 +56,8 @@ type SidebarRow =
   | { kind: 'new_chat'; id: string }
   | { kind: 'new_folder_chat'; id: string; folder: FolderItem; depth: number }
   | { kind: 'show_more'; id: string; folderId: string; depth: number }
+  | { kind: 'load_more'; id: string }
+  | { kind: 'history_status'; id: string; label: string }
   | { kind: 'spacer'; id: string }
   | { kind: 'section'; id: string; label: string; depth?: number; muted?: boolean }
   | {
@@ -77,19 +79,24 @@ type SidebarRow =
 export interface SidebarProps {
   rootChats: ChatTitleIdResponse[];
   pinnedChats: ChatTitleIdResponse[];
-  archivedChats: ChatTitleIdResponse[];
+  historyChats: ChatTitleIdResponse[];
+  loadingHistory: boolean;
+  hasMoreHistory: boolean;
   folders: FolderItem[];
   folderChats: Record<string, ChatTitleIdResponse[]>;
   activeChatId?: string;
   activeDraftFolderId?: string | null;
   filter: SidebarFilter;
   searchQuery: string;
+  searching: boolean;
   focused: boolean;
   externalMouse?: { seq: number; action: 'wheel_up' | 'wheel_down' | 'click'; localY: number; localX: number };
   width: number;
   height: number;
   onChangeFilter: (filter: SidebarFilter) => void;
+  onSearchFocusChange: (active: boolean) => void;
   onSearchChange: (q: string) => void;
+  onLoadMoreHistory: () => void;
   onSelectChat: (chatId: string) => void;
   onToggleFolder: (folder: FolderItem) => void;
   onCreateFolder: (name: string) => void;
@@ -108,19 +115,24 @@ export interface SidebarProps {
 export function Sidebar({
   rootChats,
   pinnedChats,
-  archivedChats,
+  historyChats,
+  loadingHistory,
+  hasMoreHistory,
   folders,
   folderChats,
   activeChatId,
   activeDraftFolderId,
   filter,
   searchQuery,
+  searching,
   focused,
   externalMouse,
   width,
   height,
   onChangeFilter,
+  onSearchFocusChange,
   onSearchChange,
+  onLoadMoreHistory,
   onSelectChat,
   onToggleFolder,
   onCreateFolder,
@@ -140,7 +152,6 @@ export function Sidebar({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [visibleFolderChatCounts, setVisibleFolderChatCounts] = useState<Record<string, number>>({});
-  const [searching, setSearching] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [renamingTarget, setRenamingTarget] = useState<{
@@ -155,12 +166,12 @@ export function Sidebar({
 
   useEffect(() => {
     if (!focused) {
-      setSearching(false);
+      onSearchFocusChange(false);
       setRenamingTarget(null);
       setCreatingFolder(false);
       setConfirmDelete(null);
     }
-  }, [focused]);
+  }, [focused, onSearchFocusChange]);
 
   useEffect(() => {
     const expandedIds = new Set(folders.filter(folder => folder.is_expanded).map(folder => folder.id));
@@ -174,17 +185,27 @@ export function Sidebar({
   const rows = useMemo<SidebarRow[]>(() => {
     const newChatRow: SidebarRow = { kind: 'new_chat', id: 'action:new_chat' };
 
-    if (searchQuery.trim()) {
-      return [
+    const hasQuery = Boolean(searchQuery.trim());
+    if (hasQuery || filter === 'archived') {
+      const historyRows: SidebarRow[] = [
         newChatRow,
         { kind: 'spacer', id: 'spc:top' },
-        ...rootChats.map((chat) => ({
+        ...historyChats.map((chat) => ({
           kind: 'chat' as const,
-          id: `search:${chat.id}`,
+          id: `history:${chat.id}`,
           chat,
           depth: 0,
         })),
       ];
+      if (hasMoreHistory) {
+        historyRows.push({ kind: 'load_more', id: 'action:load_more' });
+      } else if (historyChats.length === 0) {
+        const label = loadingHistory
+          ? 'Loading chats...'
+          : hasQuery ? 'No matching chats' : 'No archived chats';
+        historyRows.push({ kind: 'history_status', id: 'history:status', label });
+      }
+      return historyRows;
     }
 
     if (filter === 'pinned') {
@@ -197,19 +218,6 @@ export function Sidebar({
           chat,
           depth: 0,
           pinned: true,
-        })),
-      ];
-    }
-
-    if (filter === 'archived') {
-      return [
-        newChatRow,
-        { kind: 'spacer', id: 'spc:top' },
-        ...archivedChats.map((chat) => ({
-          kind: 'chat' as const,
-          id: `arch:${chat.id}`,
-          chat,
-          depth: 0,
         })),
       ];
     }
@@ -319,12 +327,12 @@ export function Sidebar({
     }
 
     return out;
-  }, [filter, searchQuery, pinnedChats, archivedChats, folders, folderChats, rootChats, visibleFolderChatCounts]);
+  }, [filter, searchQuery, pinnedChats, historyChats, hasMoreHistory, loadingHistory, folders, folderChats, rootChats, visibleFolderChatCounts]);
 
   const selectableIndices = useMemo(
     () =>
       rows
-        .map((r, i) => (r.kind === 'section' || r.kind === 'spacer' ? -1 : i))
+        .map((r, i) => (r.kind === 'section' || r.kind === 'spacer' || r.kind === 'history_status' ? -1 : i))
         .filter((i) => i !== -1),
     [rows],
   );
@@ -332,8 +340,7 @@ export function Sidebar({
   const safeIndex = useMemo(() => {
     if (rows.length === 0 || selectableIndices.length === 0) return 0;
     const clamped = Math.min(selectedIndex, rows.length - 1);
-    const kind = rows[clamped]?.kind;
-    if (kind !== 'section' && kind !== 'spacer') return clamped;
+    if (selectableIndices.includes(clamped)) return clamped;
     return selectableIndices[0] ?? 0;
   }, [rows, selectableIndices, selectedIndex]);
 
@@ -385,6 +392,29 @@ export function Sidebar({
     }));
   };
 
+  const activateRow = (row: SidebarRow) => {
+    switch (row.kind) {
+      case 'new_chat':
+        onNewChat();
+        break;
+      case 'new_folder_chat':
+        onNewChat(row.folder.id);
+        break;
+      case 'folder':
+        onToggleFolder(row.folder);
+        break;
+      case 'show_more':
+        showMoreFolderChats(row.folderId);
+        break;
+      case 'load_more':
+        if (!loadingHistory) onLoadMoreHistory();
+        break;
+      case 'chat':
+        onSelectChat(row.chat.id);
+        break;
+    }
+  };
+
   useEffect(() => {
     if (!externalMouse || externalMouse.seq === 0 || externalMouse.seq === lastMouseSeqRef.current) return;
     lastMouseSeqRef.current = externalMouse.seq;
@@ -419,7 +449,7 @@ export function Sidebar({
       }
       if (externalMouse.localY === 2) {
         if (!creatingFolder) {
-          setSearching(true);
+          onSearchFocusChange(true);
         }
         return;
       }
@@ -427,19 +457,9 @@ export function Sidebar({
       if (listRowIdx >= 0 && listRowIdx < listViewport) {
         const targetIdx = clampedScrollTop + listRowIdx;
         const target = rows[targetIdx];
-        if (!target || target.kind === 'section' || target.kind === 'spacer') return;
+        if (!target || !selectableIndices.includes(targetIdx)) return;
         setSelectedIndex(targetIdx);
-        if (target.kind === 'new_chat') {
-          onNewChat();
-        } else if (target.kind === 'new_folder_chat') {
-          onNewChat(target.folder.id);
-        } else if (target.kind === 'folder') {
-          onToggleFolder(target.folder);
-        } else if (target.kind === 'show_more') {
-          showMoreFolderChats(target.folderId);
-        } else if (target.kind === 'chat') {
-          onSelectChat(target.chat.id);
-        }
+        activateRow(target);
       }
     }
   }, [externalMouse]);
@@ -452,7 +472,7 @@ export function Sidebar({
 
       if (searching || renamingTarget || creatingFolder) {
         if (key.escape) {
-          setSearching(false);
+          onSearchFocusChange(false);
           setRenamingTarget(null);
           setCreatingFolder(false);
         }
@@ -505,17 +525,7 @@ export function Sidebar({
         return;
       }
       if (key.return && selectedRow) {
-        if (selectedRow.kind === 'new_chat') {
-          onNewChat();
-        } else if (selectedRow.kind === 'new_folder_chat') {
-          onNewChat(selectedRow.folder.id);
-        } else if (selectedRow.kind === 'folder') {
-          onToggleFolder(selectedRow.folder);
-        } else if (selectedRow.kind === 'show_more') {
-          showMoreFolderChats(selectedRow.folderId);
-        } else if (selectedRow.kind === 'chat') {
-          onSelectChat(selectedRow.chat.id);
-        }
+        activateRow(selectedRow);
         return;
       }
       if ((key.rightArrow || key.leftArrow || input === ' ') && selectedRow?.kind === 'folder') {
@@ -523,7 +533,7 @@ export function Sidebar({
         return;
       }
       if (input === '/') {
-        setSearching(true);
+        onSearchFocusChange(true);
         return;
       }
       if (input === 'n') {
@@ -624,8 +634,12 @@ export function Sidebar({
             <Box width={Math.max(6, innerWidth - 2)} height={1}>
               <TextInput
                 value={searchQuery}
-                onChange={onSearchChange}
-                onSubmit={() => setSearching(false)}
+                onChange={(query) => {
+                  onSearchChange(query);
+                  setSelectedIndex(0);
+                  setScrollTop(0);
+                }}
+                onSubmit={() => onSearchFocusChange(false)}
                 placeholder="search..."
                 focus={searching && focused}
                 maxWidth={Math.max(6, innerWidth - 2)}
@@ -686,6 +700,18 @@ export function Sidebar({
 
             if (row.kind === 'spacer') {
               return <Text key={row.id}> </Text>;
+            }
+
+            if (row.kind === 'history_status') {
+              return <Text key={row.id} dimColor wrap="truncate-end">{row.label}</Text>;
+            }
+
+            if (row.kind === 'load_more') {
+              return (
+                <Text key={row.id} inverse={isSelected} dimColor={loadingHistory} wrap="truncate-end">
+                  {loadingHistory ? 'Loading chats...' : 'Load more'}
+                </Text>
+              );
             }
 
             if (row.kind === 'section') {

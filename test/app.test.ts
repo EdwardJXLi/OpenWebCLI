@@ -45,10 +45,10 @@ function mockClient(overrides: Partial<OpenWebUIClient> = {}) {
   return { client, requests, saved };
 }
 
-async function renderApp(client: OpenWebUIClient, initialChatId?: string) {
+async function renderApp(client: OpenWebUIClient, initialChatId?: string, columns = 100) {
   return renderTerminal(React.createElement(App, {
     client, connection: { url: client.baseUrl, profileName: 'test', defaultModel: 'model', headers: {} }, initialChatId,
-  }), 100, 30);
+  }), columns, 30);
 }
 
 async function send(terminal: Awaited<ReturnType<typeof renderApp>>, text: string) {
@@ -63,6 +63,99 @@ async function waitForTerminal(terminal: Awaited<ReturnType<typeof renderApp>>, 
   }
   assert.ok(condition(), 'Terminal did not reach the expected state');
 }
+
+for (const view of ['archives', 'search'] as const) {
+  it(`loads older chats in ${view} on an 80-column terminal`, async () => {
+    const pages: number[] = [];
+    const opened: string[] = [];
+    const first = Array.from({ length: 60 }, (_, index) => ({
+      id: `chat-${index}`, title: `Match ${index}`, created_at: 1, updated_at: 1,
+    }));
+    const older = { id: 'older', title: 'Older match', created_at: 1, updated_at: 1 };
+    const load = async (page = 1) => {
+      pages.push(page);
+      return page === 1 ? first : [first[59]!, older];
+    };
+    const { client } = mockClient({
+      listArchivedChats: load,
+      searchChats: (_query, page) => load(page),
+      getChat: async (id) => {
+        opened.push(id);
+        return chatRecord(id);
+      },
+    });
+    const previousColumns = process.stdout.columns;
+    process.stdout.columns = 80;
+    const terminal = await renderApp(client, undefined, 80);
+    try {
+      await waitForTerminal(terminal, () => terminal.output().includes('Ctrl+B: chats'));
+      if (view === 'search') {
+        await terminal.input('\x0b');
+        await terminal.input('find chats');
+        await terminal.input('\r');
+        await waitForTerminal(terminal, () => terminal.output().includes('search...'));
+        await send(terminal, 'match');
+      } else {
+        await terminal.input('\x02');
+        await waitForTerminal(terminal, () => terminal.output().includes('3:Arch'));
+        await terminal.input('\t');
+        await terminal.input('3');
+      }
+      await waitForTerminal(terminal, () => terminal.output().includes('Match 0'));
+      await terminal.input('G');
+      assert.ok(terminal.output().includes('Load more'));
+
+      terminal.clearOutput();
+      await terminal.input('\r');
+      await waitForTerminal(terminal, () => terminal.output().includes('Older match'));
+      assert.deepEqual(pages, [1, 2]);
+      const frame = stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-30);
+      assert.equal(frame.filter((line) => line.includes('Match 59')).length, 1);
+      assert.ok(!frame.some((line) => line.includes('Load more')));
+
+      await terminal.input('\r');
+      assert.deepEqual(opened, ['older']);
+    } finally {
+      terminal.close();
+      process.stdout.columns = previousColumns;
+    }
+  });
+}
+
+it('keeps search results when a superseded archive page finishes loading', async () => {
+  const pages: number[] = [];
+  const archives = Array.from({ length: 60 }, (_, index) => ({
+    id: `archived-${index}`, title: `Archived ${index}`, created_at: 1, updated_at: 1,
+  }));
+  const archivedPage = Promise.withResolvers<typeof archives>();
+  const { client } = mockClient({
+    listArchivedChats: async (page = 1) => {
+      pages.push(page);
+      return page === 1 ? archives : archivedPage.promise;
+    },
+    searchChats: async () => [{ id: 'result', title: 'Current search result', created_at: 1, updated_at: 1 }],
+  });
+  const terminal = await renderApp(client);
+  try {
+    await terminal.input('\t');
+    await terminal.input('3');
+    await waitForTerminal(terminal, () => terminal.output().includes('Archived 0'));
+    await terminal.input('G');
+    await terminal.input('\r');
+    await waitForTerminal(terminal, () => pages.includes(2));
+    await terminal.input('/');
+    await send(terminal, 'current');
+    await waitForTerminal(terminal, () => terminal.output().includes('Current search result'));
+
+    archivedPage.resolve([{ id: 'old', title: 'Older archive', created_at: 1, updated_at: 1 }]);
+    await terminal.flush();
+    const frame = stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-30).join('\n');
+    assert.match(frame, /Current search result/);
+  } finally {
+    archivedPage.resolve([]);
+    terminal.close();
+  }
+});
 
 it('opens the current chat from the shortcut, slash command, and palette while preserving the draft', { skip: process.platform === 'win32' }, async () => {
   const previousPath = process.env.PATH;

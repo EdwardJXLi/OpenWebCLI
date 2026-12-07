@@ -18,9 +18,9 @@ function chats(prefix: string, count: number): ChatTitleIdResponse[] {
 
 function sidebarProps(overrides: Partial<SidebarProps> = {}): SidebarProps {
   return {
-    rootChats: [], pinnedChats: [], archivedChats: [], folders: [], folderChats: {},
-    filter: 'all', searchQuery: '', focused: true, width: 50, height: 100,
-    onChangeFilter: () => {}, onSearchChange: () => {}, onSelectChat: () => {},
+    rootChats: [], pinnedChats: [], historyChats: [], loadingHistory: false, hasMoreHistory: false, folders: [], folderChats: {},
+    filter: 'all', searchQuery: '', searching: false, focused: true, width: 50, height: 100,
+    onChangeFilter: () => {}, onSearchFocusChange: () => {}, onSearchChange: () => {}, onLoadMoreHistory: () => {}, onSelectChat: () => {},
     onToggleFolder: () => {}, onCreateFolder: () => {}, onRenameFolder: () => {},
     onDeleteFolder: () => {}, onNewChat: () => {}, onPinChat: () => {},
     onArchiveChat: () => {}, onForkChat: () => {}, onDeleteChat: () => {},
