@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { App } from '../src/tui/App.js';
-import { OpenWebUIClient } from '../src/api/client.js';
+import { ApiError, OpenWebUIClient } from '../src/api/client.js';
 import { appendUserAndAssistant, createEditedUserBranch, createEmptyChat, getActiveBranch } from '../src/api/chatTree.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import type { ChatObject, ChatResponse, SessionUser, ChatCompletionRequest } from '../src/api/types.js';
@@ -665,6 +665,46 @@ it('keeps the prompt unsent until temporary-chat policy loads', async () => {
     assert.equal(creates, 0);
     assert.equal(requests.length, 1);
     assert.ok(requests[0]?.messages.some((message) => message.content === 'Private question'));
+  } finally { terminal.close(); }
+});
+
+it('retries a failed startup without losing the prompt or bypassing temporary-chat policy', async () => {
+  const session = Promise.withResolvers<SessionUser>();
+  const unavailable = new ApiError(503, 'Service unavailable');
+  let modelRequests = 0;
+  let sidebarRequests = 0;
+  let creates = 0;
+  const { client, requests } = mockClient({
+    getSessionUser: () => session.promise,
+    listModels: async () => {
+      if (++modelRequests === 1) throw unavailable;
+      return [{ id: 'model' }];
+    },
+    listChats: async () => {
+      if (++sidebarRequests === 1) throw unavailable;
+      return [{ id: 'A', title: 'Recovered chat', created_at: 1, updated_at: 1 }];
+    },
+    createChat: async () => { creates += 1; return chatRecord('created'); },
+  });
+  const terminal = await renderApp(client);
+  try {
+    await waitForTerminal(terminal, () => terminal.output().includes('Service unavailable'));
+    assert.match(terminal.output(), /Retry connection \(Ctrl\+R\)/);
+    await send(terminal, 'Unsent prompt');
+    await terminal.input('\x12');
+    await waitForTerminal(terminal, () => modelRequests === 2);
+    await terminal.input('\r');
+    assert.equal(requests.length, 0);
+
+    session.resolve({
+      id: 'user', role: 'user', name: 'User', email: 'user@example.com',
+      permissions: { chat: { temporary: true, temporary_enforced: true } },
+    });
+    await waitForTerminal(terminal, () => terminal.output().includes('Recovered chat'));
+    await terminal.input('\r');
+    assert.equal(creates, 0);
+    assert.equal(requests.length, 1);
+    assert.ok(requests[0]?.messages.some((message) => message.content === 'Unsent prompt'));
   } finally { terminal.close(); }
 });
 

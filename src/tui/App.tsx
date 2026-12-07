@@ -168,6 +168,7 @@ export function App({
 
   const [isReady, setIsReady] = useState(false);
   const [initializationError, setInitializationError] = useState<string | null>(null);
+  const [initializationAttempt, setInitializationAttempt] = useState(0);
   const [isLoadingChat, setIsLoadingChat] = useState(false);
   const [pendingChat, setPendingChat] = useState<{ id: string; title: string } | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
@@ -650,21 +651,25 @@ export function App({
         );
       } catch (err) {
         if (cancelled) return;
-        setInitializationError(err instanceof Error ? err.message : 'Failed to connect');
         if (err instanceof ApiError && err.status === 401 && onSwitchAccount) {
           onSwitchAccount('Session expired or unauthorized. Please sign in again.');
           return;
         }
-        flashNotice(err instanceof Error ? err.message : 'Failed to connect to OpenWebUI');
+        if (connected) {
+          flashNotice(err instanceof Error ? err.message : 'Failed to open the initial chat');
+        } else {
+          setInitializationError(err instanceof Error ? err.message : 'Failed to connect to OpenWebUI');
+        }
       } finally {
         if (!cancelled) {
           readyRef.current = connected;
           setIsReady(connected);
+          if (connected && initializationAttempt > 0) void refreshSidebarRef.current();
         }
       }
     })();
     return () => { cancelled = true; };
-  }, [client, initialChatId]);
+  }, [client, initialChatId, initializationAttempt]);
 
   useEffect(() => {
     sidebarRequestRef.current += 1;
@@ -1705,7 +1710,7 @@ export function App({
         return;
       }
       if (!readyRef.current || chatLoadingRef.current) {
-        flashNotice(initializationError ?? 'Wait for the chat to finish loading.');
+        if (!initializationError) flashNotice('Wait for the chat to finish loading.');
         return;
       }
       const modelId = resolveActiveModelId();
@@ -1789,7 +1794,7 @@ export function App({
     [activeFolderId, folders],
   );
   const displayNotice = ctrlCPending ? 'Press Ctrl+C again to exit' : notice ??
-    (!isReady ? initializationError ?? 'Connecting...' : isLoadingChat ? 'Loading chat...' : null);
+    (isLoadingChat ? 'Loading chat...' : null);
   const statusHeight = 3;
   // Keep the tooltip row reserved so notices do not shift the layout above it.
   const noticeHeight = 1;
@@ -2006,6 +2011,14 @@ export function App({
   useInput(
     (input, key) => {
       if (isSgrMouseInput(input) || key.eventType === 'release') {
+        return;
+      }
+      if (key.ctrl && input === 'r' && initializationError) {
+        sidebarRequestRef.current += 1;
+        setNotice(null);
+        setInitializationError(null);
+        setInitializationAttempt((attempt) => attempt + 1);
+        setFocus('composer');
         return;
       }
       if (key.escape) {
@@ -2439,7 +2452,7 @@ export function App({
               />
             )}
 
-            {pendingChat || (!isReady && !initializationError) ? (
+            {pendingChat || !isReady ? (
               <Box
                 flexDirection="column"
                 width={chatWidth}
@@ -2448,7 +2461,14 @@ export function App({
                 borderColor={focus === 'chat' ? 'cyan' : 'gray'}
                 paddingX={1}
               >
-                <Text color="cyan">{isReady ? 'Loading chat...' : 'Connecting...'}</Text>
+                {initializationError ? (
+                  <>
+                    <Text color="yellow" wrap="truncate-end">{initializationError}</Text>
+                    <Text color="cyan">Retry connection (Ctrl+R)</Text>
+                  </>
+                ) : (
+                  <Text color="cyan">{isReady ? 'Loading chat...' : 'Connecting...'}</Text>
+                )}
               </Box>
             ) : <ChatView
               chatKey={activeChatId ?? (isTemporary ? 'temp' : 'draft')}
