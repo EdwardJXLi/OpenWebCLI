@@ -854,6 +854,54 @@ it('preserves queued messages and the typed draft when generation is cancelled',
   } finally { first.resolve(); await terminal.flush(); terminal.close(); }
 });
 
+for (const temporary of [false, true]) {
+  it(`shows an interrupted ${temporary ? 'temporary' : 'saved'} reply and pauses queued messages`, async () => {
+    const finish = Promise.withResolvers<void>();
+    let completions = 0;
+    const transport = new OpenWebUIClient({
+      url: 'https://example.invalid',
+      fetchImpl: async () => {
+        completions += 1;
+        const body = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Partial reply"}}]}\n\n'));
+            await finish.promise;
+            controller.close();
+          },
+        });
+        return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+      },
+    });
+    const { client, saved } = mockClient({
+      runPersistedChatCompletion: transport.runPersistedChatCompletion.bind(transport),
+      runTemporaryChatCompletion: transport.runTemporaryChatCompletion.bind(transport),
+    });
+    const terminal = await renderApp(client);
+    try {
+      if (temporary) await send(terminal, '/temp');
+      await send(terminal, 'First prompt');
+      await waitForTerminal(terminal, () => terminal.output().includes('Partial reply'));
+      await send(terminal, 'Queued prompt');
+      terminal.clearOutput();
+      finish.resolve();
+      await waitForTerminal(terminal, () => terminal.output().includes('Enter to resume queued messages'));
+      const frame = stripVTControlCharacters(terminal.output()).trimEnd().split('\n').slice(-30).join('\n');
+      assert.match(frame, /Error: Response stream ended before completion/);
+      assert.match(frame, /Partial reply/);
+      assert.match(frame, /Queued prompt/);
+      assert.equal(completions, 1);
+      if (!temporary) {
+        const created = saved.get('created');
+        assert.ok(created);
+        assert.equal(getActiveBranch(created.chat).at(-1)?.done, false);
+      }
+    } finally {
+      finish.resolve();
+      terminal.close();
+    }
+  });
+}
+
 it('persists system prompt and model parameter edits and uses them for completions', async () => {
   const { client, saved, requests } = mockClient();
   const terminal = await renderApp(client, 'A');

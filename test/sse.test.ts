@@ -69,4 +69,23 @@ describe('SSE parser', () => {
       { type: 'done' },
     ]);
   });
+
+  it('accepts a provider finish reason or a done flag and emits completion once', async () => {
+    const reason = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n';
+    const usage = 'data: {"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n';
+    assert.deepEqual(await Array.fromAsync(parseSseStream(new Response(reason + usage).body!)), [
+      { type: 'done' },
+      { type: 'usage', usage: { prompt_tokens: 3, completion_tokens: 1 } },
+    ]);
+    for (const trailer of ['data: {"done":true}', reason + 'data: [DONE]']) {
+      assert.deepEqual(await Array.fromAsync(parseSseStream(new Response(trailer).body!)), [{ type: 'done' }]);
+    }
+  });
+
+  it('preserves a provider error without reporting successful completion', async () => {
+    const body = new Response('data: {"error":{"message":"Provider disconnected"}}\n\n').body!;
+    assert.deepEqual(await Array.fromAsync(parseSseStream(body)), [
+      { type: 'error', message: 'Provider disconnected' },
+    ]);
+  });
 });

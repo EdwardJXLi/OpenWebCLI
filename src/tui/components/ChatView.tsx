@@ -710,20 +710,7 @@ export function ChatView({
             : '';
       const displayText = getMessageText(msg);
 
-      if (errorText) {
-        const errorLabel = '  ✖ Error: ';
-        const errorWidth = Math.max(10, innerWidth - errorLabel.length);
-        wrapDisplayWidth(errorText, errorWidth).forEach((line, lineIdx) => {
-          lines.push({
-            key: `${msg.id}:err-${lineIdx}`,
-            msgIdx: idx,
-            ansi:
-              lineIdx === 0
-                ? `${chalk.red.bold(errorLabel)}${chalk.red(line)}`
-                : `${' '.repeat(errorLabel.length)}${chalk.red(line)}`,
-          });
-        });
-      } else if (displayText) {
+      if (displayText) {
         const cached = previousMarkdown?.get(msg.id);
         const formattedLines = cached?.text === displayText
           ? cached.lines
@@ -763,18 +750,10 @@ export function ChatView({
             ansi: `${bodyGutter}${mdLine.text}`,
           });
         });
-        if (isStreaming && idx === messages.length - 1) {
-          lines.push({
-            key: `${msg.id}:gen`,
-            msgIdx: idx,
-            gutterCols: 4,
-            hasSpinner: true,
-            ansi: `${roleChalk.dim('  │ ')}${roleChalk.bold('◆')}`,
-          });
-        }
-      } else if (isStreaming && idx === messages.length - 1) {
+      }
+      if (!errorText && isStreaming && idx === messages.length - 1) {
         lines.push({
-          key: `${msg.id}:cursor`,
+          key: `${msg.id}:gen`,
           msgIdx: idx,
           gutterCols: 4,
           hasSpinner: true,
@@ -844,6 +823,21 @@ export function ChatView({
           key: `${msg.id}:usage`,
           msgIdx: idx,
           ansi: chalk.dim(`  tokens: ${msg.usage.total_tokens}`),
+        });
+      }
+
+      if (errorText) {
+        const errorLabel = '  ✖ Error: ';
+        const errorWidth = Math.max(10, innerWidth - errorLabel.length);
+        wrapDisplayWidth(errorText, errorWidth).forEach((line, lineIdx) => {
+          lines.push({
+            key: `${msg.id}:err-${lineIdx}`,
+            msgIdx: idx,
+            ansi:
+              lineIdx === 0
+                ? `${chalk.red.bold(errorLabel)}${chalk.red(line)}`
+                : `${' '.repeat(errorLabel.length)}${chalk.red(line)}`,
+          });
         });
       }
 

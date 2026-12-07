@@ -8,7 +8,8 @@ import { describe, it } from 'node:test';
 
 async function runAsk(
   args: string[],
-  handler: (method: string, url: string, body: Record<string, any>) => { status?: number; value: unknown } | undefined,
+  handler: (method: string, url: string, body: Record<string, any>) =>
+    { status?: number; value: unknown } | { sse: string } | undefined,
   temporary = true,
 ) {
   const server = createServer(async (request: IncomingMessage, response) => {
@@ -26,6 +27,11 @@ async function runAsk(
       '/api/v1/tools/': [],
     };
     const result = handler(request.method ?? 'GET', url, body) ?? { value: defaults[url] ?? {} };
+    if ('sse' in result) {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.end(result.sse);
+      return;
+    }
     response.writeHead(result.status ?? 200, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify(result.value));
   });
@@ -194,6 +200,28 @@ describe('ask command', () => {
     assert.equal(result.code, 1);
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /Provider failed/);
+  });
+
+  it('keeps already streamed text and fails when a response ends early', async () => {
+    const result = await runAsk([], (_method, url) => {
+      if (url === '/api/chat/completions') return { sse: 'data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n' };
+    });
+    assert.equal(result.code, 1);
+    assert.equal(result.stdout, 'Partial');
+    assert.match(result.stderr, /Response stream ended before completion/);
+  });
+
+  it('does not mark an interrupted saved response complete or emit a JSON result', async () => {
+    let updatedChat = false;
+    const result = await runAsk(['--save', '--json'], (method, url) => {
+      if (url === '/api/v1/chats/new') return { value: { id: 'saved' } };
+      if (url === '/api/chat/completions') return { sse: 'data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n' };
+      if (method === 'POST' && url === '/api/v1/chats/saved') updatedChat = true;
+    });
+    assert.equal(result.code, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /Response stream ended before completion/);
+    assert.equal(updatedChat, false);
   });
 
   it('deletes transient persisted chats when completion fails', async () => {

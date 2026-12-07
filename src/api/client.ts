@@ -65,7 +65,11 @@ function completionEvents(json: unknown): StreamEvent[] {
   if (!json || typeof json !== 'object') {
     throw new Error('Invalid completion response.');
   }
-  return [...parseSseDataPayload(JSON.stringify(json)), { type: 'done' }];
+  const events = parseSseDataPayload(JSON.stringify(json));
+  if (!events.some(event => event.type === 'done' || event.type === 'error')) {
+    events.push({ type: 'done' });
+  }
+  return events;
 }
 
 export function normalizeToolQuestions(questions: unknown, allowOther = true): ToolQuestion[] {

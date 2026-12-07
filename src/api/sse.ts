@@ -8,6 +8,7 @@ interface RawSsePayload {
   sources?: ChatSource[];
   citations?: ChatSource[];
   status?: ChatStatusEvent;
+  done?: boolean;
   choices?: Array<{
     delta?: {
       content?: string | null;
@@ -85,6 +86,13 @@ export function parseSseDataPayload(rawData: string): StreamEvent[] {
     }
   }
 
+  const finishReason = choice?.finish_reason;
+  if (finishReason === 'error') {
+    events.push({ type: 'error', message: 'Generation failed on the server.' });
+  } else if (parsed.done === true || (typeof finishReason === 'string' && finishReason.length > 0)) {
+    events.push({ type: 'done' });
+  }
+
   return events;
 }
 
@@ -94,16 +102,12 @@ export async function* parseSseStream(
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
-  let emittedDone = false;
+  let terminated = false;
 
   try {
     while (true) {
       const { value, done } = await reader.read();
-      if (done) {
-        break;
-      }
-
-      buffer += decoder.decode(value, { stream: true });
+      buffer += done ? `${decoder.decode()}\n\n` : decoder.decode(value, { stream: true });
       buffer = buffer.replace(/\r\n/g, '\n');
 
       let boundaryIndex = buffer.indexOf('\n\n');
@@ -120,36 +124,18 @@ export async function* parseSseStream(
         if (dataLines.length > 0) {
           const events = parseSseDataPayload(dataLines.join('\n'));
           for (const evt of events) {
-            if (evt.type === 'done') {
-              emittedDone = true;
-            }
+            if (evt.type === 'done' && terminated) continue;
+            if (evt.type === 'done' || evt.type === 'error') terminated = true;
             yield evt;
           }
         }
         boundaryIndex = buffer.indexOf('\n\n');
       }
+      if (done) break;
     }
 
-    buffer += decoder.decode().replace(/\r\n/g, '\n');
-    if (buffer.trim()) {
-      const dataLines: string[] = [];
-      for (const line of buffer.split('\n')) {
-        if (line.startsWith('data:')) {
-          dataLines.push(line.slice(5).trimStart());
-        }
-      }
-      if (dataLines.length > 0) {
-        for (const evt of parseSseDataPayload(dataLines.join('\n'))) {
-          if (evt.type === 'done') {
-            emittedDone = true;
-          }
-          yield evt;
-        }
-      }
-    }
-
-    if (!emittedDone) {
-      yield { type: 'done' };
+    if (!terminated) {
+      throw new Error('Response stream ended before completion. Retry the request.');
     }
   } finally {
     reader.releaseLock();
