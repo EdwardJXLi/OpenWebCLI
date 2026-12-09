@@ -332,8 +332,8 @@ export class OpenWebUIClient {
     });
   }
 
-  async getSessionUser(): Promise<SessionUser> {
-    return this.request('/api/v1/auths/');
+  async getSessionUser(signal?: AbortSignal): Promise<SessionUser> {
+    return this.request('/api/v1/auths/', { signal });
   }
 
   async signout(): Promise<void> {
@@ -1341,9 +1341,23 @@ export class OpenWebUIClient {
     return this.request(`/api/v1/chats/archived?page=${page}`);
   }
 
-  async searchChats(text: string, page = 1): Promise<ChatTitleIdResponse[]> {
+  async searchChats(text: string, page = 1, signal?: AbortSignal): Promise<ChatTitleIdResponse[]> {
     const qs = new URLSearchParams({ text, page: String(page) });
-    return this.request(`/api/v1/chats/search?${qs.toString()}`);
+    return this.request(`/api/v1/chats/search?${qs.toString()}`, { signal });
+  }
+
+  async getChatSearchSnippet(chatId: string, text: string, signal?: AbortSignal): Promise<string | null> {
+    const query = new URLSearchParams({ text });
+    try {
+      const snippet = await this.request<string | null>(
+        `/api/v1/chats/${encodeURIComponent(chatId)}/search/snippet?${query}`,
+        { signal },
+      );
+      return typeof snippet === 'string' && !/^\s*<(?:!doctype html|html)\b/i.test(snippet) ? snippet : null;
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return null;
+      throw error;
+    }
   }
 
   async getChat(chatId: string, signal?: AbortSignal): Promise<ChatResponse> {

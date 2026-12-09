@@ -5,8 +5,9 @@ import type { McpSettings, McpToolCategory } from '../../../config/types.js';
 import { useMouse } from '../../utils/useMouse.js';
 import { ModalFrame } from './ModalFrame.js';
 
-const TOOL_OPTIONS: { category: McpToolCategory; label: string }[] = [
-  { category: 'knowledge', label: 'Knowledge' },
+const TOOL_OPTIONS: { category: McpToolCategory; label: string; description: string }[] = [
+  { category: 'knowledge', label: 'Knowledge', description: 'Allow agents to find and read knowledge files.' },
+  { category: 'chat', label: 'Chat', description: 'Allow agents to search and read saved chats.' },
 ];
 
 interface McpSettingsModalProps {
@@ -87,11 +88,16 @@ export function McpSettingsModal({
     >
       {settings ? (
         <>
-          {TOOL_OPTIONS.map(({ category, label }, index) => (
+          {TOOL_OPTIONS.map(({ category, label, description }, index) => (
             <Box key={category} height={1} flexShrink={0}>
-              <Text inverse={selected === index} color={settings[category] ? 'green' : undefined}>
-                {settings[category] ? '[x] ' : '[ ] '}{label}
-              </Text>
+              <Box width={14} flexShrink={0}>
+                <Text inverse={selected === index} color={settings[category] ? 'green' : undefined}>
+                  {settings[category] ? '[x] ' : '[ ] '}{label}
+                </Text>
+              </Box>
+              <Box flexShrink={1}>
+                <Text dimColor wrap="truncate-end">{description}</Text>
+              </Box>
             </Box>
           ))}
           <Text dimColor>Reconnect MCP clients to apply changes.</Text>

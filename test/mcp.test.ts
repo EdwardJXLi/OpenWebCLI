@@ -145,6 +145,7 @@ it('serves authenticated knowledge discovery, retrieval, and reading over MCP st
   try {
     await initialize();
     const { tools } = await request('tools/list');
+    assert.equal(tools.some(({ name }: { name: string }) => name === 'search_chats'), false);
     for (const name of [
       'list_knowledge_bases', 'list_knowledge_files', 'query_knowledge_files',
       'search_knowledge_files', 'grep_knowledge_files', 'view_file',
@@ -277,5 +278,122 @@ it('does not expose disabled MCP tools on a new connection', { timeout: 15_000 }
   assert.equal((await mcp.initialize()).tools, undefined);
   const reply = await mcp.exchange('tools/call', { name: 'list_knowledge_bases', arguments: {} });
   assert.equal(reply.error.code, -32601);
+  await mcp.close();
+});
+
+it('searches and reads only the account’s chats when the Chat category is enabled', { timeout: 15_000 }, async (t) => {
+  const owner = 'account';
+  const chat = {
+    id: 'policy',
+    title: 'Access policy',
+    user_id: owner,
+    created_at: 50,
+    updated_at: 100,
+    chat: {
+      history: {
+        currentId: 'answer',
+        messages: {
+          question: {
+            id: 'question', role: 'user', content: 'Who approves access?',
+            parentId: null, childrenIds: ['sibling', 'answer'],
+          },
+          sibling: {
+            id: 'sibling', role: 'assistant', content: 'Discarded answer',
+            parentId: 'question', childrenIds: [],
+          },
+          answer: {
+            id: 'answer', role: 'assistant', content: '🌍 IT approves access.',
+            parentId: 'question', childrenIds: [],
+          },
+        },
+      },
+    },
+  };
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    const url = new URL(request.url!, 'http://localhost');
+    requests.push(url.pathname + url.search);
+    response.setHeader('Content-Type', 'application/json');
+    if (request.headers.authorization !== 'Bearer test-token') {
+      response.writeHead(401).end('{}');
+      return;
+    }
+    switch (url.pathname) {
+      case '/api/v1/chats/search':
+        response.end(JSON.stringify([
+          { id: 'outside', title: 'Outside date range', updated_at: 110 },
+          { id: chat.id, title: chat.title, updated_at: chat.updated_at },
+          { id: 'title-only', title: 'Access FAQ', updated_at: 90 },
+        ]));
+        break;
+      case '/api/v1/chats/policy/search/snippet':
+        response.end(JSON.stringify('Who approves access?'));
+        break;
+      case '/api/v1/chats/policy':
+        response.end(JSON.stringify(chat));
+        break;
+      case '/api/v1/chats/shared':
+        response.end(JSON.stringify({ ...chat, id: 'shared', user_id: 'another-account' }));
+        break;
+      case '/api/v1/auths/':
+        response.end(JSON.stringify({ id: owner }));
+        break;
+      default:
+        response.writeHead(404).end('{}');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const configDir = await mkdtemp(path.join(tmpdir(), 'owcli-mcp-chat-'));
+  t.after(() => rm(configDir, { recursive: true, force: true }));
+  const configPath = path.join(configDir, 'config.json');
+  await writeFile(configPath, JSON.stringify({
+    profiles: { work: { url: `http://127.0.0.1:${address.port}`, token: 'test-token' } },
+    mcp: { knowledge: false, chat: true },
+  }));
+  const mcp = launchMcp(configPath);
+  t.after(() => { mcp.child.kill(); });
+
+  await mcp.initialize();
+  const { tools } = await mcp.request('tools/list');
+  assert.deepEqual(tools.map(({ name }: { name: string }) => name), ['search_chats', 'view_chat']);
+  const result = await mcp.call('search_chats', { query: 'access', start_timestamp: 90, end_timestamp: 100 });
+  const expected = [
+    { id: 'policy', title: 'Access policy', updated_at: 100, snippet: 'Who approves access?' },
+    { id: 'title-only', title: 'Access FAQ', updated_at: 90, snippet: 'Title match: Access FAQ' },
+  ];
+  assert.deepEqual(result.structuredContent, { chats: expected });
+  assert.deepEqual(JSON.parse(result.content[0].text), expected);
+  assert.equal(requests[0], '/api/v1/chats/search?text=access&page=1');
+  assert.deepEqual(requests.slice(1).sort(), [
+    '/api/v1/chats/policy/search/snippet?text=access',
+    '/api/v1/chats/title-only/search/snippet?text=access',
+  ]);
+
+  const { structuredContent: viewed } = await mcp.call('view_chat', { chat_id: chat.id });
+  assert.deepEqual(viewed, {
+    id: chat.id, title: chat.title, updated_at: chat.updated_at, created_at: chat.created_at,
+    messages: [
+      { role: 'user', content: 'Who approves access?' },
+      { role: 'assistant', content: '🌍 IT approves access.' },
+    ],
+  });
+  const firstPage = await mcp.call('view_chat', { chat_id: chat.id, max_chars: 1 });
+  assert.deepEqual(firstPage.structuredContent.messages, [{ role: 'assistant', content: '🌍' }]);
+  const continued = await mcp.call('view_chat', {
+    chat_id: chat.id,
+    offset: firstPage.structuredContent.next_offset,
+    message_offset: firstPage.structuredContent.next_message_offset,
+  });
+  assert.deepEqual(continued.structuredContent.messages, [
+    { role: 'user', content: 'Who approves access?' },
+    { role: 'assistant', content: ' IT approves access.' },
+  ]);
+  const denied = await mcp.call('view_chat', { chat_id: 'shared' });
+  assert.equal(denied.isError, true);
+
   await mcp.close();
 });

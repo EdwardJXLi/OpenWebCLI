@@ -82,6 +82,8 @@ it('edits and reopens saved MCP settings from the app', async (t) => {
   await waitForTerminal(terminal, () => terminal.output().includes('Ctrl+B: chats'));
   await send(terminal, '/mcp');
   await waitForTerminal(terminal, () => terminal.output().includes('[x] Knowledge'));
+  assert.ok(terminal.output().includes('Allow agents to find and read knowledge files.'));
+  assert.ok(terminal.output().includes('Allow agents to search and read saved chats.'));
   terminal.clearOutput();
   await terminal.input('\r');
   await waitForTerminal(terminal, () => terminal.output().includes('[ ] Knowledge'));
@@ -94,6 +96,11 @@ it('edits and reopens saved MCP settings from the app', async (t) => {
   await terminal.input('mcp settings');
   await terminal.input('\r');
   await waitForTerminal(terminal, () => terminal.output().includes('[ ] Knowledge'));
+  assert.ok(terminal.output().includes('[ ] Chat'));
+  await terminal.input('\x1b[B');
+  await terminal.input('\r');
+  await waitForTerminal(terminal, () => terminal.output().includes('[x] Chat'));
+  assert.deepEqual(await loadMcpSettings(configPath), { knowledge: false, chat: true });
 });
 
 for (const view of ['archives', 'search'] as const) {
