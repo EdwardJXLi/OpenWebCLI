@@ -100,7 +100,8 @@ it('edits and reopens saved MCP settings from the app', async (t) => {
   await terminal.input('\x1b[B');
   await terminal.input('\r');
   await waitForTerminal(terminal, () => terminal.output().includes('[x] Chat'));
-  assert.deepEqual(await loadMcpSettings(configPath), { knowledge: false, chat: true });
+  assert.ok(terminal.output().includes('[ ] Notes'));
+  assert.deepEqual(await loadMcpSettings(configPath), { knowledge: false, chat: true, notes: false });
 });
 
 for (const view of ['archives', 'search'] as const) {

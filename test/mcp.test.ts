@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { it } from 'node:test';
+import { it, type TestContext } from 'node:test';
+import type { McpToolCategory } from '../src/config/types.js';
 
 function launchMcp(configPath: string) {
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.tsx', 'mcp', '--profile', 'work'], {
@@ -57,6 +58,26 @@ function launchMcp(configPath: string) {
   }
 
   return { child, exchange, request, initialize, call, close };
+}
+
+async function launchCategory(t: TestContext, category: McpToolCategory, handler: RequestListener) {
+  const server = createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const dir = await mkdtemp(path.join(tmpdir(), `owcli-mcp-${category}-`));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, 'config.json');
+  await writeFile(configPath, JSON.stringify({
+    profiles: { work: { url: `http://127.0.0.1:${address.port}`, token: 'test-token' } },
+    mcp: { knowledge: false, [category]: true },
+  }));
+  const mcp = launchMcp(configPath);
+  t.after(() => { mcp.child.kill(); });
+  await mcp.initialize();
+  return mcp;
 }
 
 it('serves authenticated knowledge discovery, retrieval, and reading over MCP stdio', { timeout: 15_000 }, async () => {
@@ -395,5 +416,73 @@ it('searches and reads only the account’s chats when the Chat category is enab
   const denied = await mcp.call('view_chat', { chat_id: 'shared' });
   assert.equal(denied.isError, true);
 
+  await mcp.close();
+});
+
+it('searches and reads pages of accessible notes when the Notes category is enabled', { timeout: 15_000 }, async (t) => {
+  const note = {
+    id: 'handover',
+    title: 'Handover',
+    created_at: 80_000_000_000,
+    updated_at: 100_000_000_000,
+    data: {
+      content: { md: 'Overview\n\n🌍 Release checklist' },
+      pages: [
+        { id: 'main', title: 'Overview', parent_id: null, content: { md: 'Overview' } },
+        { id: 'release', title: 'Release', parent_id: 'main', content: { md: '🌍 Release checklist' } },
+      ],
+    },
+  };
+  const requests: string[] = [];
+  const mcp = await launchCategory(t, 'notes', (request, response) => {
+    const url = new URL(request.url!, 'http://localhost');
+    requests.push(url.pathname + url.search);
+    response.setHeader('Content-Type', 'application/json');
+    if (request.headers.authorization !== 'Bearer test-token') {
+      response.writeHead(401).end('{}');
+      return;
+    }
+    if (url.pathname === '/api/v1/notes/search') {
+      response.end(JSON.stringify({
+        items: [
+          { ...note, id: 'old', updated_at: 89_000_000_000 },
+          { ...note, data: { page_id: 'release', page_title: 'Release', content: { md: '🌍 Release checklist' } } },
+        ],
+        total: 2,
+      }));
+    } else if (url.pathname === '/api/v1/notes/handover') {
+      response.end(JSON.stringify(note));
+    } else {
+      response.writeHead(403).end(JSON.stringify({ detail: 'Access denied' }));
+    }
+  });
+  const { tools } = await mcp.request('tools/list');
+  assert.deepEqual(tools.map(({ name }: { name: string }) => name), ['search_notes', 'view_note']);
+  const result = await mcp.call('search_notes', { query: 'release', start_timestamp: 90, end_timestamp: 100 });
+  const matches = [{
+    id: note.id,
+    title: note.title,
+    snippet: '🌍 Release checklist',
+    page_id: 'release',
+    page_title: 'Release',
+    url: '/notes/handover?page=release',
+    updated_at: note.updated_at,
+  }];
+  assert.deepEqual(result.structuredContent, { notes: matches });
+  assert.deepEqual(JSON.parse(result.content[0].text), matches);
+  assert.equal(requests[0], '/api/v1/notes/search?query=release&permission=read&page=1');
+
+  const whole = await mcp.call('view_note', { note_id: note.id });
+  assert.equal(whole.structuredContent.content, note.data.content.md);
+  assert.deepEqual(whole.structuredContent.pages, [
+    { id: 'main', title: 'Overview', parent_id: null },
+    { id: 'release', title: 'Release', parent_id: 'main' },
+  ]);
+  const first = await mcp.call('view_note', { note_id: note.id, page_id: 'release', max_chars: 1 });
+  assert.equal(first.structuredContent.content, '🌍');
+  assert.equal(first.structuredContent.next_offset, 1);
+  const rest = await mcp.call('view_note', { note_id: note.id, page_id: 'release', offset: 1 });
+  assert.equal(rest.structuredContent.content, ' Release checklist');
+  assert.equal((await mcp.call('view_note', { note_id: 'restricted' })).isError, true);
   await mcp.close();
 });

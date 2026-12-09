@@ -20,6 +20,7 @@ import type {
   KnowledgeMatch,
   KnowledgePage,
   MemoryItem,
+  NoteItem,
   OpenWebUIModel,
   OutputItem,
   PromptItem,
@@ -1587,6 +1588,16 @@ export class OpenWebUIClient {
         content: input.content,
       },
     });
+  }
+
+  // Notes
+  async searchNotes(query: string, page = 1, signal?: AbortSignal): Promise<{ items: NoteItem[]; total: number }> {
+    const params = new URLSearchParams({ query, permission: 'read', page: String(page) });
+    return this.request(`/api/v1/notes/search?${params}`, { signal });
+  }
+
+  async getNote(noteId: string, signal?: AbortSignal): Promise<NoteItem> {
+    return this.request(`/api/v1/notes/${encodeURIComponent(noteId)}`, { signal });
   }
 
   // Files & RAG

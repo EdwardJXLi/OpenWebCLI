@@ -332,6 +332,24 @@ export interface PromptItem {
   timestamp?: number;
 }
 
+export interface NoteItem {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  data?: {
+    content?: { md?: string };
+    page_id?: string;
+    page_title?: string;
+    pages?: Array<{
+      id: string;
+      title: string;
+      parent_id?: string | null;
+      content?: { md?: string };
+    }>;
+  } | null;
+}
+
 export interface FileItem {
   id: string;
   filename?: string;

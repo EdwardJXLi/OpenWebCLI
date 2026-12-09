@@ -5,6 +5,7 @@ import { loadMcpSettings } from '../../config/store.js';
 import { createClientFromOptions, type GlobalCliOptions } from '../context.js';
 import { registerChatTools } from '../mcp/chats.js';
 import { registerKnowledgeTools } from '../mcp/knowledge.js';
+import { registerNoteTools } from '../mcp/notes.js';
 
 export function registerMcpCommand(program: Command): void {
   program
@@ -17,6 +18,7 @@ export function registerMcpCommand(program: Command): void {
         const server = new McpServer({ name: 'owcli', version: program.version() ?? 'unknown' });
         if (settings.knowledge) registerKnowledgeTools(server, client);
         if (settings.chat) registerChatTools(server, client);
+        if (settings.notes) registerNoteTools(server, client);
         return server;
       });
     });
