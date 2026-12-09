@@ -68,6 +68,7 @@ import {
   type PaletteCommand,
 } from './components/modals/CommandPaletteModal.js';
 import { FeaturesToolsModal } from './components/modals/FeaturesToolsModal.js';
+import { McpSettingsModal } from './components/modals/McpSettingsModal.js';
 import { MemoriesModal } from './components/modals/MemoriesModal.js';
 import { ModelModal } from './components/modals/ModelModal.js';
 import { PromptsModal } from './components/modals/PromptsModal.js';
@@ -94,6 +95,7 @@ export type ActiveModal =
   | { kind: 'prompts' }
   | { kind: 'memories' }
   | { kind: 'features' }
+  | { kind: 'mcp' }
   | { kind: 'meta'; targetChatId?: string; tab?: 'tags' | 'folder' }
   | { kind: 'auth' }
   | { kind: 'tool'; request: ToolInteractionRequest };
@@ -134,6 +136,7 @@ const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'prompts', label: 'Insert Prompt Template', shortcut: '/prompt' },
   { id: 'memories', label: 'Manage Memories', shortcut: '/memories' },
   { id: 'features', label: 'Toggle Features & Server Tools', shortcut: '/tools' },
+  { id: 'mcp', label: 'MCP Settings', shortcut: '/mcp' },
   { id: 'meta', label: 'Chat Tags & Folder', shortcut: '/tags' },
   { id: 'toggle_sidebar', label: 'Toggle Sidebar', shortcut: 'Ctrl+B' },
   { id: 'export', label: 'Export Active Chat to Markdown', shortcut: '/export' },
@@ -1489,6 +1492,9 @@ export function App({
         case 'features':
           setModal({ kind: 'features' });
           break;
+        case 'mcp':
+          setModal({ kind: 'mcp' });
+          break;
         case 'meta':
           setModal({ kind: 'meta' });
           break;
@@ -1715,6 +1721,9 @@ export function App({
           case '/tools':
           case '/features':
             setModal({ kind: 'features' });
+            return;
+          case '/mcp':
+            setModal({ kind: 'mcp' });
             return;
           case '/tags':
             setModal({ kind: 'meta', tab: 'tags' });
@@ -2311,6 +2320,15 @@ export function App({
               }}
               onRefreshTools={refreshTools}
               onConnectTool={(tool) => runAction(() => connectMcpTool(tool))}
+              onClose={() => setModal(null)}
+            />
+          )}
+          {modal.kind === 'mcp' && (
+            <McpSettingsModal
+              width={modalWidth}
+              height={modalHeight}
+              originX={modalOriginX}
+              originY={modalOriginY}
               onClose={() => setModal(null)}
             />
           )}

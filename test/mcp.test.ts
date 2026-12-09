@@ -8,6 +8,57 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { it } from 'node:test';
 
+function launchMcp(configPath: string) {
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.tsx', 'mcp', '--profile', 'work'], {
+    env: { OWCLI_CONFIG_PATH: configPath, NO_COLOR: '1' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const exited = once(child, 'close');
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  let requestId = 0;
+
+  async function exchange(method: string, params: Record<string, unknown> = {}) {
+    const id = ++requestId;
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    const reply = await lines.next();
+    assert.equal(reply.done, false, stderr);
+    const message = JSON.parse(reply.value);
+    assert.equal(message.id, id);
+    return message;
+  }
+
+  async function request(method: string, params: Record<string, unknown> = {}) {
+    const message = await exchange(method, params);
+    assert.equal(message.error, undefined, JSON.stringify(message.error));
+    return message.result;
+  }
+
+  async function initialize() {
+    const init = await request('initialize', {
+      protocolVersion: '2025-11-25',
+      clientInfo: { name: 'test-agent', version: '1.0.0' },
+      capabilities: {},
+    });
+    assert.equal(init.serverInfo.name, 'owcli');
+    child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    return init.capabilities;
+  }
+
+  function call(name: string, args: Record<string, unknown> = {}) {
+    return request('tools/call', { name, arguments: args });
+  }
+
+  async function close() {
+    child.stdin.end();
+    assert.deepEqual(await exited, [0, null], stderr);
+    assert.equal(stderr, '');
+  }
+
+  return { child, exchange, request, initialize, call, close };
+}
+
 it('serves authenticated knowledge discovery, retrieval, and reading over MCP stdio', { timeout: 15_000 }, async () => {
   const firstPage = Array.from({ length: 30 }, (_, index) => ({ id: `kb-${index}`, name: `Base ${index}` }));
   const handbook = { id: 'handbook', name: 'Handbook' };
@@ -89,39 +140,10 @@ it('serves authenticated knowledge discovery, retrieval, and reading over MCP st
     activeProfile: 'default',
     profiles: { work: { url: `http://127.0.0.1:${address.port}`, token: 'test-token' } },
   }));
-  const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.tsx', 'mcp', '--profile', 'work'], {
-    env: { OWCLI_CONFIG_PATH: configPath, NO_COLOR: '1' },
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  const exited = once(child, 'close');
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
-  let requestId = 0;
-
-  async function request(method: string, params: Record<string, unknown> = {}) {
-    const id = ++requestId;
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
-    const reply = await lines.next();
-    assert.equal(reply.done, false, stderr);
-    const message = JSON.parse(reply.value);
-    assert.equal(message.id, id);
-    assert.equal(message.error, undefined, JSON.stringify(message.error));
-    return message.result;
-  }
-
-  function call(name: string, args: Record<string, unknown> = {}) {
-    return request('tools/call', { name, arguments: args });
-  }
+  const { child, initialize, request, call, close } = launchMcp(configPath);
 
   try {
-    const init = await request('initialize', {
-      protocolVersion: '2025-11-25',
-      clientInfo: { name: 'test-agent', version: '1.0.0' },
-      capabilities: {},
-    });
-    assert.equal(init.serverInfo.name, 'owcli');
-    child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    await initialize();
     const { tools } = await request('tools/list');
     for (const name of [
       'list_knowledge_bases', 'list_knowledge_files', 'query_knowledge_files',
@@ -232,9 +254,7 @@ it('serves authenticated knowledge discovery, retrieval, and reading over MCP st
     assert.deepEqual((await call('list_knowledge_files', fileArgs)).structuredContent, filePage);
     assert.ok(requests.every(({ auth }) => auth === 'Bearer test-token'));
 
-    child.stdin.end();
-    assert.deepEqual(await exited, [0, null], stderr);
-    assert.equal(stderr, '');
+    await close();
   } finally {
     child.kill();
     await Promise.all([
@@ -242,4 +262,20 @@ it('serves authenticated knowledge discovery, retrieval, and reading over MCP st
       rm(configDir, { recursive: true, force: true }),
     ]);
   }
+});
+
+it('does not expose disabled MCP tools on a new connection', { timeout: 15_000 }, async (t) => {
+  const configDir = await mkdtemp(path.join(tmpdir(), 'owcli-mcp-disabled-'));
+  t.after(() => rm(configDir, { recursive: true, force: true }));
+  const configPath = path.join(configDir, 'config.json');
+  await writeFile(configPath, JSON.stringify({
+    profiles: { work: { url: 'http://127.0.0.1:1', token: 'test-token' } },
+    mcp: { knowledge: false },
+  }));
+  const mcp = launchMcp(configPath);
+  t.after(() => { mcp.child.kill(); });
+  assert.equal((await mcp.initialize()).tools, undefined);
+  const reply = await mcp.exchange('tools/call', { name: 'list_knowledge_bases', arguments: {} });
+  assert.equal(reply.error.code, -32601);
+  await mcp.close();
 });

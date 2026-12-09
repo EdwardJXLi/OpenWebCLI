@@ -23,9 +23,16 @@ export const ProfileConfigSchema = z.object({
 
 export type ProfileConfig = z.infer<typeof ProfileConfigSchema>;
 
+export const MCP_TOOL_DEFAULTS = { knowledge: true };
+export type McpToolCategory = keyof typeof MCP_TOOL_DEFAULTS;
+export type McpSettings = Record<McpToolCategory, boolean>;
+
 export const AppConfigSchema = z.object({
   activeProfile: z.string().default('default'),
   profiles: z.record(z.string(), ProfileConfigSchema).default({}),
+  mcp: z.object({
+    knowledge: z.boolean().optional(),
+  }).optional(),
 });
 
 export type AppConfig = z.infer<typeof AppConfigSchema>;

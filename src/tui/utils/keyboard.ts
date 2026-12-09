@@ -56,6 +56,7 @@ export const SLASH_COMMANDS = [
   '/memories',
   '/tools',
   '/features',
+  '/mcp',
   '/tags',
   '/folder',
   '/auth',

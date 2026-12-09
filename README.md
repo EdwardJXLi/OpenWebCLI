@@ -62,6 +62,8 @@ Add `owcli mcp` to your agent's stdio MCP configuration. The agent starts the pr
 Set `command` to the absolute path to `owcli` if the agent cannot find it on its `PATH`.
 Use `["mcp", "--profile", "work"]` to select a saved profile.
 The agent can browse knowledge bases, search indexed passages, and read extracted file text with that profile's OpenWebUI access.
+Open `/mcp` in the owcli TUI to choose which tools to expose.
+Reconnect your MCP client to apply changes.
 
 ## Development
 

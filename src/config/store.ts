@@ -5,6 +5,9 @@ import path from 'node:path';
 import {
   AppConfig,
   AppConfigSchema,
+  MCP_TOOL_DEFAULTS,
+  type McpSettings,
+  type McpToolCategory,
   ProfileConfig,
   ResolvedConnection,
 } from './types.js';
@@ -133,6 +136,25 @@ async function updateConfig(
     await writeConfig(config, configPath);
     return config;
   });
+}
+
+function resolveMcpSettings(config: AppConfig): McpSettings {
+  return { ...MCP_TOOL_DEFAULTS, ...config.mcp };
+}
+
+export async function loadMcpSettings(configPath = getConfigPath()): Promise<McpSettings> {
+  return resolveMcpSettings(await loadConfig(configPath));
+}
+
+export async function setMcpToolEnabled(
+  category: McpToolCategory,
+  enabled: boolean,
+  configPath = getConfigPath(),
+): Promise<McpSettings> {
+  const config = await updateConfig(configPath, (current) => {
+    current.mcp = { ...current.mcp, [category]: enabled };
+  });
+  return resolveMcpSettings(config);
 }
 
 function sameServerOrigin(left: string, right: string): boolean {

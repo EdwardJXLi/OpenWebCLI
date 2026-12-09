@@ -140,13 +140,17 @@ describe('slash command autocomplete', () => {
     assert.ok(second);
     assert.equal(second.nextValue, '/memories');
 
-    const wrapped = resolveSlashTabCompletion(second.nextValue, second.nextState);
+    const third = resolveSlashTabCompletion(second.nextValue, second.nextState);
+    assert.ok(third);
+    assert.equal(third.nextValue, '/mcp');
+
+    const wrapped = resolveSlashTabCompletion(third.nextValue, third.nextState);
     assert.ok(wrapped);
     assert.equal(wrapped.nextValue, '/model');
 
     const reverse = resolveSlashTabCompletion(wrapped.nextValue, wrapped.nextState, true);
     assert.ok(reverse);
-    assert.equal(reverse.nextValue, '/memories');
+    assert.equal(reverse.nextValue, '/mcp');
   });
 
   it('cycles from bare slash and keeps unknown slash prefixes in composer', () => {

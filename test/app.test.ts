@@ -11,6 +11,7 @@ import { ApiError, OpenWebUIClient } from '../src/api/client.js';
 import { appendUserAndAssistant, createEditedUserBranch, createEmptyChat, getActiveBranch } from '../src/api/chatTree.js';
 import { mouseEmitter } from '../src/tui/utils/mouse.js';
 import type { ChatObject, ChatResponse, SessionUser, ChatCompletionRequest } from '../src/api/types.js';
+import { loadMcpSettings } from '../src/config/store.js';
 import { renderTerminal } from './terminal.js';
 import { clipboardPng, withClipboardHelpers, writeClipboardHelper } from './clipboard.js';
 
@@ -63,6 +64,37 @@ async function waitForTerminal(terminal: Awaited<ReturnType<typeof renderApp>>, 
   }
   assert.ok(condition(), 'Terminal did not reach the expected state');
 }
+
+it('edits and reopens saved MCP settings from the app', async (t) => {
+  const configDir = await fs.mkdtemp(path.join(os.tmpdir(), 'owcli-mcp-settings-'));
+  const configPath = path.join(configDir, 'config.json');
+  const previousConfigPath = process.env.OWCLI_CONFIG_PATH;
+  process.env.OWCLI_CONFIG_PATH = configPath;
+  t.after(async () => {
+    if (previousConfigPath === undefined) delete process.env.OWCLI_CONFIG_PATH;
+    else process.env.OWCLI_CONFIG_PATH = previousConfigPath;
+    await fs.rm(configDir, { recursive: true, force: true });
+  });
+
+  const { client } = mockClient();
+  const terminal = await renderApp(client);
+  t.after(() => terminal.close());
+  await waitForTerminal(terminal, () => terminal.output().includes('Ctrl+B: chats'));
+  await send(terminal, '/mcp');
+  await waitForTerminal(terminal, () => terminal.output().includes('[x] Knowledge'));
+  terminal.clearOutput();
+  await terminal.input('\r');
+  await waitForTerminal(terminal, () => terminal.output().includes('[ ] Knowledge'));
+  assert.equal((await loadMcpSettings(configPath)).knowledge, false);
+
+  terminal.clearOutput();
+  await terminal.input('\x1b');
+  await waitForTerminal(terminal, () => terminal.output().includes('Ctrl+B: chats'));
+  await terminal.input('\x0b');
+  await terminal.input('mcp settings');
+  await terminal.input('\r');
+  await waitForTerminal(terminal, () => terminal.output().includes('[ ] Knowledge'));
+});
 
 for (const view of ['archives', 'search'] as const) {
   it(`loads older chats in ${view} on an 80-column terminal`, async () => {
