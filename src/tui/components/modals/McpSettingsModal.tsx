@@ -9,6 +9,7 @@ const TOOL_OPTIONS: { category: McpToolCategory; label: string; description: str
   { category: 'knowledge', label: 'Knowledge', description: 'Allow agents to find and read knowledge files.' },
   { category: 'chat', label: 'Chat', description: 'Allow agents to search and read saved chats.' },
   { category: 'notes', label: 'Notes', description: 'Allow agents to find notes and read their pages.' },
+  { category: 'memories', label: 'Memories', description: 'Allow agents to find and read saved memories.' },
 ];
 
 interface McpSettingsModalProps {

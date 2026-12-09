@@ -1867,8 +1867,24 @@ export class OpenWebUIClient {
   }
 
   // Memories
-  async listMemories(): Promise<MemoryItem[]> {
-    return this.request('/api/v1/memories/');
+  async listMemories(signal?: AbortSignal): Promise<MemoryItem[]> {
+    return this.request('/api/v1/memories/', { signal });
+  }
+
+  async searchMemories(options: {
+    query?: string;
+    type: 'user' | 'context' | 'all';
+    path?: string;
+    memory_id?: string;
+    limit: number;
+  }, signal?: AbortSignal): Promise<MemoryItem[]> {
+    const results = await this.request<MemoryItem[]>('/api/v1/memories/search', {
+      method: 'POST',
+      body: options,
+      signal,
+    });
+    if (!Array.isArray(results)) throw new Error('OpenWebUI returned an invalid memory search response.');
+    return results;
   }
 
   async addMemory(content: string): Promise<MemoryItem> {

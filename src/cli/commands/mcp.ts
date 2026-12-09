@@ -5,6 +5,7 @@ import { loadMcpSettings } from '../../config/store.js';
 import { createClientFromOptions, type GlobalCliOptions } from '../context.js';
 import { registerChatTools } from '../mcp/chats.js';
 import { registerKnowledgeTools } from '../mcp/knowledge.js';
+import { registerMemoryTools } from '../mcp/memories.js';
 import { registerNoteTools } from '../mcp/notes.js';
 
 export function registerMcpCommand(program: Command): void {
@@ -19,6 +20,7 @@ export function registerMcpCommand(program: Command): void {
         if (settings.knowledge) registerKnowledgeTools(server, client);
         if (settings.chat) registerChatTools(server, client);
         if (settings.notes) registerNoteTools(server, client);
+        if (settings.memories) registerMemoryTools(server, client);
         return server;
       });
     });

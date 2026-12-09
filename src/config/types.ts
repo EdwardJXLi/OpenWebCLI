@@ -23,7 +23,7 @@ export const ProfileConfigSchema = z.object({
 
 export type ProfileConfig = z.infer<typeof ProfileConfigSchema>;
 
-export const MCP_TOOL_DEFAULTS = { knowledge: true, chat: false, notes: false };
+export const MCP_TOOL_DEFAULTS = { knowledge: true, chat: false, notes: false, memories: false };
 export type McpToolCategory = keyof typeof MCP_TOOL_DEFAULTS;
 export type McpSettings = Record<McpToolCategory, boolean>;
 
@@ -34,6 +34,7 @@ export const AppConfigSchema = z.object({
     knowledge: z.boolean().optional(),
     chat: z.boolean().optional(),
     notes: z.boolean().optional(),
+    memories: z.boolean().optional(),
   }).optional(),
 });
 

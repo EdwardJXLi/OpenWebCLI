@@ -63,7 +63,7 @@ Set `command` to the absolute path to `owcli` if the agent cannot find it on its
 Use `["mcp", "--profile", "work"]` to select a saved profile.
 The agent can browse knowledge bases, search indexed passages, and read extracted file text with that profile's OpenWebUI access.
 Open `/mcp` in the owcli TUI to choose which tools to expose.
-Chat and Notes tools are off by default.
+Chat, Notes, and Memories tools are off by default.
 Reconnect your MCP client to apply changes.
 
 ## Development

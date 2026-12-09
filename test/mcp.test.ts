@@ -486,3 +486,55 @@ it('searches and reads pages of accessible notes when the Notes category is enab
   assert.equal((await mcp.call('view_note', { note_id: 'restricted' })).isError, true);
   await mcp.close();
 });
+
+it('searches and lists account memories when the Memories category is enabled', { timeout: 15_000 }, async (t) => {
+  const memory = {
+    id: 'units', type: 'user', path: 'preferences/units', content: 'Use metric units.',
+    created_at: 81, updated_at: 90,
+  };
+  const other = {
+    id: 'release', type: 'context', path: null, content: 'Check the release logs.',
+    created_at: 91, updated_at: 100,
+  };
+  const withInternalFields = { ...memory, user_id: 'account', meta: { internal: true } };
+  const requests: { method?: string; path?: string; body?: unknown }[] = [];
+  const mcp = await launchCategory(t, 'memories', async (request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    if (request.headers.authorization !== 'Bearer test-token') {
+      response.writeHead(401).end('{}');
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push({
+      method: request.method,
+      path: request.url,
+      body: chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined,
+    });
+    if (request.url === '/api/v1/memories/search') {
+      response.end(JSON.stringify([withInternalFields]));
+    } else if (request.url === '/api/v1/memories/') {
+      response.end(JSON.stringify([withInternalFields, other]));
+    } else {
+      response.writeHead(404).end('{}');
+    }
+  });
+  const { tools } = await mcp.request('tools/list');
+  assert.deepEqual(tools.map(({ name }: { name: string }) => name), ['search_memories', 'list_memories']);
+  const args = { query: 'metric', count: 2, type: 'user', path: 'preferences', memory_id: memory.id };
+  const result = await mcp.call('search_memories', args);
+  assert.deepEqual(result.structuredContent, { memories: [memory] });
+  assert.deepEqual(JSON.parse(result.content[0].text), [memory]);
+  assert.deepEqual(requests[0], {
+    method: 'POST', path: '/api/v1/memories/search',
+    body: { query: args.query, limit: args.count, type: args.type, path: args.path, memory_id: args.memory_id },
+  });
+  const first = await mcp.call('list_memories', { count: 1 });
+  assert.deepEqual(first.structuredContent, { memories: [memory], total: 2, next_offset: 1 });
+  const next = await mcp.call('list_memories', { offset: first.structuredContent.next_offset });
+  assert.deepEqual(next.structuredContent, { memories: [other], total: 2 });
+  assert.deepEqual(requests.slice(1), Array(2).fill({
+    method: 'GET', path: '/api/v1/memories/', body: undefined,
+  }));
+  await mcp.close();
+});

@@ -409,6 +409,8 @@ export interface MemoryItem {
   id: string;
   content: string;
   user_id?: string;
+  type?: 'user' | 'context';
+  path?: string | null;
   created_at?: number;
   updated_at?: number;
 }
