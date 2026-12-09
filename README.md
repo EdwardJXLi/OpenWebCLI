@@ -44,6 +44,25 @@ Or configure the connection with environment variables:
 - `OWCLI_PROFILE`: Profile name to use instead of the active profile.
 - `OWCLI_CONFIG_PATH`: Custom configuration file path.
 
+### Local MCP clients
+
+Add `owcli mcp` to your agent's stdio MCP configuration. The agent starts the process when it connects.
+
+```json
+{
+  "mcpServers": {
+    "openwebui": {
+      "command": "owcli",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Set `command` to the absolute path to `owcli` if the agent cannot find it on its `PATH`.
+Use `["mcp", "--profile", "work"]` to select a saved profile.
+The agent can browse knowledge bases, search indexed passages, and read extracted file text with that profile's OpenWebUI access.
+
 ## Development
 
 Run the CLI in development mode:

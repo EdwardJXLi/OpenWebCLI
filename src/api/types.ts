@@ -369,6 +369,24 @@ export interface KnowledgeItem {
   updated_at?: number;
 }
 
+export interface KnowledgeFileItem extends FileItem {
+  collection?: { id: string; name: string };
+}
+
+export interface KnowledgePage<T> {
+  items: T[];
+  total: number;
+  next_page?: number;
+}
+
+export interface KnowledgeMatch {
+  content: string;
+  file_id?: string;
+  filename?: string;
+  source?: string;
+  distance?: number;
+}
+
 export interface MemoryItem {
   id: string;
   content: string;

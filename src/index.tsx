@@ -6,6 +6,7 @@ import { registerAskCommand } from './cli/commands/ask.js';
 import { registerAuthCommand, registerLogoutCommand } from './cli/commands/auth.js';
 import { registerChatsCommand } from './cli/commands/chats.js';
 import { registerFilesCommand, registerKnowledgeCommand } from './cli/commands/files.js';
+import { registerMcpCommand } from './cli/commands/mcp.js';
 import { registerMemoriesCommand } from './cli/commands/memories.js';
 import { registerModelsCommand } from './cli/commands/models.js';
 import type { GlobalCliOptions } from './cli/context.js';
@@ -106,6 +107,7 @@ registerModelsCommand(program);
 registerChatsCommand(program);
 registerFilesCommand(program);
 registerKnowledgeCommand(program);
+registerMcpCommand(program);
 registerMemoriesCommand(program);
 
 try {

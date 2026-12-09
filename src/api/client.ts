@@ -15,7 +15,10 @@ import type {
   FileItem,
   FileProcessStatus,
   FolderItem,
+  KnowledgeFileItem,
   KnowledgeItem,
+  KnowledgeMatch,
+  KnowledgePage,
   MemoryItem,
   OpenWebUIModel,
   OutputItem,
@@ -32,6 +35,16 @@ import type {
   ToolItem,
   UserSettings,
 } from './types.js';
+
+export const KNOWLEDGE_PAGE_SIZE = 30;
+
+function knowledgePage<T>(items: T[], total: number, page: number): KnowledgePage<T> {
+  return {
+    items,
+    total,
+    ...(items.length > 0 && page * KNOWLEDGE_PAGE_SIZE < total ? { next_page: page + 1 } : {}),
+  };
+}
 
 function abortError(): Error {
   return Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -1622,6 +1635,12 @@ export class OpenWebUIClient {
     });
   }
 
+  async getFile(fileId: string, signal?: AbortSignal): Promise<FileItem> {
+    const file = await this.request<FileItem>(`/api/v1/files/${encodeURIComponent(fileId)}`, { signal });
+    if (file?.id !== fileId) throw new Error('OpenWebUI returned an invalid file response.');
+    return file;
+  }
+
   async getImageDataUrl(source: string, signal?: AbortSignal): Promise<string> {
     throwIfAborted(signal);
     const url = new URL(source, `${this.baseUrl}/`);
@@ -1684,14 +1703,112 @@ export class OpenWebUIClient {
 
   // Knowledge Bases
   async listKnowledge(): Promise<KnowledgeItem[]> {
-    const res = await this.request<KnowledgeItem[] | { items?: KnowledgeItem[] }>(
-      '/api/v1/knowledge/',
-    );
+    const res = await this.getKnowledgeList();
     return Array.isArray(res) ? res : (res.items ?? []);
   }
 
-  async getKnowledge(knowledgeId: string): Promise<KnowledgeItem> {
-    return this.request(`/api/v1/knowledge/${encodeURIComponent(knowledgeId)}`);
+  async getKnowledge(knowledgeId: string, signal?: AbortSignal): Promise<KnowledgeItem> {
+    return this.request(`/api/v1/knowledge/${encodeURIComponent(knowledgeId)}`, { signal });
+  }
+
+  private getKnowledgeList(page?: number, signal?: AbortSignal) {
+    return this.request<KnowledgeItem[] | { items?: KnowledgeItem[]; total?: number }>(
+      page === undefined ? '/api/v1/knowledge/' : `/api/v1/knowledge/?page=${page}`,
+      { signal },
+    );
+  }
+
+  async listKnowledgePage(page: number, signal?: AbortSignal): Promise<KnowledgePage<KnowledgeItem>> {
+    const result = await this.getKnowledgeList(page, signal);
+    if (Array.isArray(result)) {
+      const start = (page - 1) * KNOWLEDGE_PAGE_SIZE;
+      return knowledgePage(result.slice(start, start + KNOWLEDGE_PAGE_SIZE), result.length, page);
+    }
+    if (!Array.isArray(result?.items)) throw new Error('OpenWebUI returned an invalid knowledge list.');
+    return knowledgePage(result.items, result.total ?? result.items.length, page);
+  }
+
+  async listKnowledgeFiles(
+    knowledgeId: string,
+    page: number,
+    query?: string,
+    signal?: AbortSignal,
+  ): Promise<KnowledgePage<KnowledgeFileItem>> {
+    const endpoint = `/api/v1/knowledge/${encodeURIComponent(knowledgeId)}`;
+    try {
+      const result = await this.request<{ items: KnowledgeFileItem[]; total: number } | string>(
+        `${endpoint}/files?${this.knowledgeFileQuery(page, query)}`,
+        { signal },
+      );
+      if (typeof result !== 'string') {
+        if (!Array.isArray(result?.items)) throw new Error('OpenWebUI returned an invalid knowledge file list.');
+        return knowledgePage(result.items, result.total, page);
+      }
+      if (!/^\s*<(?:!doctype html|html)\b/i.test(result)) {
+        throw new Error('OpenWebUI returned an invalid knowledge file list.');
+      }
+    } catch (error) {
+      if (!(error instanceof ApiError) || (error.status !== 404 && error.status !== 405)) throw error;
+    }
+
+    // Older servers include files in the knowledge detail response and can serve the SPA for missing routes.
+    const knowledge = await this.getKnowledge(knowledgeId, signal);
+    if (knowledge?.id !== knowledgeId) throw new Error('OpenWebUI returned an invalid knowledge response.');
+    const files = knowledge.files ?? knowledge.data?.file_ids?.map((id) => ({ id })) ?? [];
+    const term = query?.toLowerCase();
+    const matches = term ? files.filter(
+      (file: FileItem) => (file.filename ?? file.meta?.name ?? '').toLowerCase().includes(term),
+    ) : files;
+    const start = (page - 1) * KNOWLEDGE_PAGE_SIZE;
+    return knowledgePage(matches.slice(start, start + KNOWLEDGE_PAGE_SIZE), matches.length, page);
+  }
+
+  async searchKnowledgeFiles(
+    page: number,
+    query?: string,
+    signal?: AbortSignal,
+  ): Promise<KnowledgePage<KnowledgeFileItem>> {
+    const result = await this.request<{ items: KnowledgeFileItem[]; total: number }>(
+      `/api/v1/knowledge/search/files?${this.knowledgeFileQuery(page, query)}`,
+      { signal },
+    );
+    if (!Array.isArray(result?.items)) throw new Error('OpenWebUI returned an invalid knowledge file list.');
+    return knowledgePage(result.items, result.total, page);
+  }
+
+  private knowledgeFileQuery(page: number, query?: string): URLSearchParams {
+    const params = new URLSearchParams({ page: String(page) });
+    if (query) params.set('query', query);
+    return params;
+  }
+
+  async queryKnowledgeFiles(
+    knowledgeIds: string[],
+    query: string,
+    count: number,
+    signal?: AbortSignal,
+  ): Promise<KnowledgeMatch[]> {
+    const result = await this.request<{
+      documents: string[][];
+      metadatas?: Array<Array<{ file_id?: string; name?: string; source?: string } | null>>;
+      distances?: Array<Array<number | null>>;
+    }>('/api/v1/retrieval/query/collection', {
+      method: 'POST',
+      body: { collection_names: knowledgeIds, query, k: count },
+      signal,
+    });
+    if (!Array.isArray(result?.documents)) throw new Error('OpenWebUI returned an invalid retrieval result.');
+    return (result.documents[0] ?? []).slice(0, count).map((content, index) => {
+      const metadata = result.metadatas?.[0]?.[index];
+      const distance = result.distances?.[0]?.[index];
+      return {
+        content,
+        file_id: metadata?.file_id,
+        filename: metadata?.name,
+        source: metadata?.source ?? metadata?.name,
+        distance: distance ?? undefined,
+      };
+    });
   }
 
   async createKnowledge(name: string, description = ''): Promise<KnowledgeItem> {
