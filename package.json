@@ -1,6 +1,6 @@
 {
   "name": "openwebcli",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Terminal client for OpenWebUI",
   "type": "module",
   "license": "MIT",
