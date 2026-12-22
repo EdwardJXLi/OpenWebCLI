@@ -20,7 +20,7 @@ const program = new Command();
 program
   .name('owcli')
   .description('Terminal client for OpenWebUI')
-  .version('1.0.0')
+  .version('1.1.0')
   .option('-p, --profile <name>', 'Connection profile name')
   .option('-u, --url <url>', 'OpenWebUI server URL override')
   .option('--token <token>', 'API key or JWT token override')
