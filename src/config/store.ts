@@ -10,6 +10,7 @@ import {
   type McpToolCategory,
   ProfileConfig,
   ResolvedConnection,
+  type Session,
 } from './types.js';
 
 export function getConfigPath(): string {
@@ -203,6 +204,30 @@ export async function updateActiveProfileFields(
   });
 }
 
+export async function refreshProfileSession(
+  connection: ResolvedConnection,
+  refresh: (session: Session) => Promise<{ token: string; session: Session }>,
+  configPath = getConfigPath(),
+): Promise<{ token: string; session: Session }> {
+  // A second rotation with a spent refresh token can revoke the entire session.
+  return withConfigLock(configPath, async () => {
+    const config = await loadConfig(configPath);
+    const profile = config.profiles[connection.profileName];
+    if (!profile?.session || !profile.token || profile.session.id !== connection.session?.id ||
+        normalizeServerUrl(profile.url) !== connection.url) {
+      throw new Error('The saved session changed. Reconnect to the profile.');
+    }
+    if (profile.token !== connection.token && profile.session.expiresAt * 1000 > Date.now()) {
+      return { token: profile.token, session: profile.session };
+    }
+    const credentials = await refresh(profile.session);
+    if (credentials.session.id !== profile.session.id) throw new Error('Unexpected session ID.');
+    Object.assign(profile, credentials);
+    await writeConfig(config, configPath);
+    return credentials;
+  });
+}
+
 export async function removeProfile(
   profileName: string,
   configPath = getConfigPath(),
@@ -255,10 +280,14 @@ export async function resolveConnection(
   }
 
   const profile = savedProfile && sameServerOrigin(savedProfile.url, rawUrl) ? savedProfile : undefined;
+  const url = normalizeServerUrl(rawUrl);
+  const tokenOverride = overrides.token ?? envToken;
   return {
     profileName,
-    url: normalizeServerUrl(rawUrl),
-    token: overrides.token ?? envToken ?? profile?.token,
+    url,
+    token: tokenOverride ?? profile?.token,
+    session: tokenOverride === undefined && profile && normalizeServerUrl(profile.url) === url
+      ? profile.session : undefined,
     authType: profile?.authType,
     headers: profile?.headers ? { ...profile.headers } : {},
     email: profile?.email,

@@ -8,14 +8,15 @@ import {
   setActiveProfile,
   upsertProfile,
 } from '../../config/store.js';
-import type { AuthType } from '../../config/types.js';
+import type { AuthType, Session } from '../../config/types.js';
 import {
+  createClient,
   createClientFromOptions,
   promptLine,
   promptSecret,
   type GlobalCliOptions,
 } from '../context.js';
-import { buildOAuthLoginUrl, extractTokenFromInput, openExternalUrl } from '../oidc.js';
+import { browserLogin, buildOAuthLoginUrl, extractTokenFromInput, openExternalUrl } from '../oidc.js';
 
 interface LoginCommandOptions extends GlobalCliOptions {
   method?: string;
@@ -53,9 +54,9 @@ async function resolveMfaIfNeeded(
   if (result.next_step === 'pending') {
     throw new Error('Your account is pending administrator approval.');
   }
-  if (result.next_step === 'mfa' && result.challenge_token) {
+  if ((result.next_step === 'mfa' || result.next_step === 'verify') && result.challenge_token) {
     const code = await promptLine('Enter 2FA/MFA code');
-    return client.verifyMfa(result.challenge_token, code);
+    return client.verifyMfa(result.challenge_token, code, result.next_step === 'verify');
   }
   return result;
 }
@@ -93,11 +94,7 @@ export async function performLogout(
 
   if (existing.token) {
     try {
-      const client = new OpenWebUIClient({
-        url: existing.url,
-        token: existing.token,
-        headers: existing.headers,
-      });
+      const client = createClient({ ...existing, profileName: target, headers: existing.headers ?? {} });
       await client.signout();
     } catch {
       // Ignore server signout errors when cleaning local profile
@@ -183,6 +180,7 @@ export function registerAuthCommand(program: Command): void {
       }
 
       let token: string | undefined;
+      let session: Session | undefined;
       let authType: AuthType;
       let headers: Record<string, string> = cmdOpts.header ? parseHeaders(cmdOpts.header) : {};
       let userEmail: string | undefined;
@@ -251,6 +249,11 @@ export function registerAuthCommand(program: Command): void {
           token = res.token;
           userEmail = res.email;
           userName = res.name;
+        } else if (serverConfig?.features?.auth_sessions) {
+          ({ token, session } = await browserLogin(probeClient, provider, url => {
+            process.stderr.write(`OpenWebUI sign-in URL: ${url}\n`);
+            if (cmdOpts.browser !== false) void openExternalUrl(url);
+          }));
         } else {
           const loginUrl = buildOAuthLoginUrl(serverUrl, provider);
           process.stderr.write(`OpenWebUI OIDC/OAuth URL: ${loginUrl}\n`);
@@ -301,9 +304,13 @@ export function registerAuthCommand(program: Command): void {
         }
       }
 
+      if (serverConfig?.features?.auth_sessions && (authType === 'password' || authType === 'ldap')) {
+        ({ token, session } = await authedClient.createSession());
+      }
       await upsertProfile(profileName, {
         url: serverUrl,
         token,
+        session: authType === 'api_key' ? undefined : session,
         authType,
         headers: Object.keys(headers).length > 0 ? headers : undefined,
         email: userEmail,
@@ -363,6 +370,7 @@ export function registerAuthCommand(program: Command): void {
           {
             ...profile,
             token: profile.token ? '[REDACTED]' : undefined,
+            session: undefined,
             headers: profile.headers
               ? Object.fromEntries(Object.keys(profile.headers).map((header) => [header, '[REDACTED]']))
               : undefined,
@@ -432,6 +440,7 @@ export function registerAuthCommand(program: Command): void {
           await upsertProfile(connection.profileName, {
             ...existing,
             token: res.api_key,
+            session: undefined,
             authType: 'api_key',
           });
         }

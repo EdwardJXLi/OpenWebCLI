@@ -2,7 +2,7 @@ import readline from 'node:readline';
 import { StringDecoder } from 'node:string_decoder';
 import { stdin as input, stderr as output } from 'node:process';
 import { OpenWebUIClient } from '../api/client.js';
-import { resolveConnection, type ConnectionOverrides } from '../config/store.js';
+import { refreshProfileSession, resolveConnection, type ConnectionOverrides } from '../config/store.js';
 import type { ResolvedConnection } from '../config/types.js';
 
 export interface GlobalCliOptions {
@@ -34,17 +34,36 @@ export async function requireConnection(
   return conn;
 }
 
+export function createClient(connection: ResolvedConnection): OpenWebUIClient {
+  const { url, headers } = connection;
+  if (!connection.session || !connection.token) return new OpenWebUIClient(connection);
+
+  let refreshing: Promise<string> | undefined;
+  return new OpenWebUIClient({
+    ...connection,
+    async accessToken(rejectedToken) {
+      if (refreshing) return refreshing;
+      const { token, session } = connection;
+      if (token && token !== rejectedToken && session && session.expiresAt * 1000 > Date.now() + 15_000) {
+        return token;
+      }
+      refreshing = refreshProfileSession(connection, session =>
+        new OpenWebUIClient({ url, headers }).refreshSession(session.refreshToken, session.requestId),
+      ).then(credentials => {
+        Object.assign(connection, credentials);
+        return credentials.token;
+      }).finally(() => { refreshing = undefined; });
+      return refreshing;
+    },
+  });
+}
+
 export async function createClientFromOptions(
   opts: GlobalCliOptions = {},
   requireAuth = true,
 ): Promise<{ client: OpenWebUIClient; connection: ResolvedConnection }> {
   const connection = await requireConnection(opts, requireAuth);
-  const client = new OpenWebUIClient({
-    url: connection.url,
-    token: connection.token,
-    headers: connection.headers,
-  });
-  return { client, connection };
+  return { client: createClient(connection), connection };
 }
 
 export async function promptLine(

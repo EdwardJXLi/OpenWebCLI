@@ -10,9 +10,19 @@ export const AuthTypeSchema = z.enum([
 
 export type AuthType = z.infer<typeof AuthTypeSchema>;
 
+const SessionSchema = z.object({
+  id: z.string().min(1),
+  expiresAt: z.number(),
+  refreshToken: z.string().min(1),
+  requestId: z.string().uuid(),
+});
+
+export type Session = z.infer<typeof SessionSchema>;
+
 export const ProfileConfigSchema = z.object({
   url: z.string().min(1),
   token: z.string().optional(),
+  session: SessionSchema.optional(),
   authType: AuthTypeSchema.optional(),
   headers: z.record(z.string(), z.string()).optional(),
   email: z.string().optional(),
@@ -44,6 +54,7 @@ export interface ResolvedConnection {
   profileName: string;
   url: string;
   token?: string;
+  session?: Session;
   authType?: AuthType;
   headers: Record<string, string>;
   email?: string;

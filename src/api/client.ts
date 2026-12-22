@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { postAuth, sessionCredentials } from './auth.js';
 import { applyResponseStreamEvent, getImageFormat } from './chatTree.js';
 import { createTemporaryChatId, isTemporaryChatId } from './modelDefaults.js';
 import { parseSseDataPayload, parseSseStream } from './sse.js';
@@ -193,6 +194,7 @@ export type WebSocketConstructor = new (url: string) => WebSocketLike;
 export interface ClientOptions {
   url: string;
   token?: string;
+  accessToken?: (rejectedToken?: string) => Promise<string>;
   headers?: Record<string, string>;
   fetchImpl?: typeof fetch;
   webSocketImpl?: WebSocketConstructor;
@@ -201,21 +203,24 @@ export interface ClientOptions {
 export class OpenWebUIClient {
   readonly baseUrl: string;
   private token?: string;
+  private accessToken?: ClientOptions['accessToken'];
   private extraHeaders: Record<string, string>;
-  private fetchImpl: typeof fetch;
+  private fetchImpl?: typeof fetch;
   private webSocketImpl: WebSocketConstructor;
 
   constructor(options: ClientOptions) {
     this.baseUrl = options.url.replace(/\/+$/, '');
     this.token = options.token;
+    this.accessToken = options.accessToken;
     this.extraHeaders = options.headers ? { ...options.headers } : {};
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = options.fetchImpl;
     this.webSocketImpl =
       options.webSocketImpl ?? (globalThis.WebSocket as unknown as WebSocketConstructor);
   }
 
   setToken(token: string | undefined): void {
     this.token = token;
+    this.accessToken = undefined;
   }
 
   getToken(): string | undefined {
@@ -242,6 +247,25 @@ export class OpenWebUIClient {
     return headers;
   }
 
+  private async send(url: string, init: RequestInit & { headers: Record<string, string> }): Promise<Response> {
+    const authPost = init.method === 'POST' && url.startsWith(`${this.baseUrl}/api/v1/auths/`);
+    const send = this.fetchImpl ?? (authPost ? postAuth : fetch);
+    if (!this.accessToken || !init.headers.Authorization) return send(url, init);
+
+    const signal = init.signal ?? undefined;
+    throwIfAborted(signal);
+    const token = await abortable(this.accessToken(), signal);
+    this.token = token;
+    init.headers.Authorization = `Bearer ${token}`;
+    const response = await send(url, init);
+    // A server can expire a token before the local clock does. Never replay a write.
+    if (response.status !== 401 || (init.method ?? 'GET') !== 'GET') return response;
+    await response.body?.cancel();
+    this.token = await abortable(this.accessToken(token), signal);
+    init.headers.Authorization = `Bearer ${this.token}`;
+    return send(url, init);
+  }
+
   private async request<T>(
     endpoint: string,
     options: {
@@ -255,7 +279,7 @@ export class OpenWebUIClient {
   ): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
     const hasRawBody = options.rawBody !== undefined;
-    const res = await this.fetchImpl(url, {
+    const res = await this.send(url, {
       method: options.method ?? 'GET',
       headers: this.buildHeaders(options.headers, hasRawBody || options.omitJsonContentType),
       body: hasRawBody
@@ -295,6 +319,36 @@ export class OpenWebUIClient {
   }
 
   // Authentication & user
+  async requestSession(redirectUri: string, state: string, challenge: string, signal: AbortSignal) {
+    const result = await this.request<{ session_id: string }>('/api/v1/auths/sessions/requests', {
+      method: 'POST',
+      body: { name: 'OpenWebCLI', redirect_uri: redirectUri, state, code_challenge: challenge },
+      signal,
+    });
+    if (!/^[a-f0-9-]{36}$/i.test(result?.session_id)) throw new Error('Invalid OpenWebUI session ID.');
+    return result.session_id;
+  }
+
+  async exchangeSession(sessionId: string, code: string, redirectUri: string, verifier: string, signal: AbortSignal) {
+    return sessionCredentials(await this.request('/api/v1/auths/sessions/exchange', {
+      method: 'POST',
+      body: { session_id: sessionId, code, redirect_uri: redirectUri, code_verifier: verifier },
+      signal,
+    }));
+  }
+
+  async createSession() {
+    return sessionCredentials(await this.request('/api/v1/auths/sessions', {
+      method: 'POST', body: { name: 'OpenWebCLI' },
+    }));
+  }
+
+  async refreshSession(refreshToken: string, requestId: string) {
+    return sessionCredentials(await this.request('/api/v1/auths/sessions/refresh', {
+      method: 'POST', body: { refresh_token: refreshToken, request_id: requestId },
+    }));
+  }
+
   async signin(email: string, password: string): Promise<SigninResult> {
     return this.request('/api/v1/auths/signin', {
       method: 'POST',
@@ -316,13 +370,11 @@ export class OpenWebUIClient {
     });
   }
 
-  async verifyMfa(challengeToken: string, code: string): Promise<SigninResult> {
+  async verifyMfa(challengeToken: string, code: string, useBody = false): Promise<SigninResult> {
     return this.request('/api/v1/auths/mfa/verify', {
       method: 'POST',
-      body: { code },
-      headers: {
-        Cookie: `owui_mfa_challenge=${challengeToken}`,
-      },
+      body: useBody ? { code, challenge_token: challengeToken } : { code },
+      headers: useBody ? undefined : { Cookie: `owui_mfa_challenge=${challengeToken}` },
     });
   }
 
@@ -436,7 +488,7 @@ export class OpenWebUIClient {
     payload: ChatCompletionRequest,
     signal?: AbortSignal,
   ): AsyncGenerator<StreamEvent, void, unknown> {
-    const res = await this.fetchImpl(`${this.baseUrl}/api/chat/completions`, {
+    const res = await this.send(`${this.baseUrl}/api/chat/completions`, {
       method: 'POST',
       headers: this.buildHeaders({ Accept: 'text/event-stream' }),
       body: JSON.stringify({ ...payload, stream: true }),
@@ -471,7 +523,7 @@ export class OpenWebUIClient {
       signal?: AbortSignal;
     } = {},
   ): Promise<{ mode: 'persisted'; chat: ChatResponse } | { mode: 'sse' }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/api/chat/completions`, {
+    const res = await this.send(`${this.baseUrl}/api/chat/completions`, {
       method: 'POST',
       headers: this.buildHeaders({ Accept: 'application/json, text/event-stream' }),
       body: JSON.stringify({ ...payload, stream: true }),
@@ -585,7 +637,7 @@ export class OpenWebUIClient {
       ...ssePayload
     } = payload;
 
-    const res = await this.fetchImpl(`${this.baseUrl}/api/chat/completions`, {
+    const res = await this.send(`${this.baseUrl}/api/chat/completions`, {
       method: 'POST',
       headers: this.buildHeaders({ Accept: 'text/event-stream, application/json' }),
       body: JSON.stringify({ ...ssePayload, stream: true }),
@@ -727,7 +779,7 @@ export class OpenWebUIClient {
       throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
     }
 
-    const token = this.socketAuthToken();
+    const token = await this.socketAuthToken(callbacks.signal);
     if (!token) {
       return this.runStatelessSseCompletion(payload, callbacks.onStreamEvent, callbacks.signal);
     }
@@ -1160,7 +1212,7 @@ export class OpenWebUIClient {
     const { background_tasks: _backgroundTasks, ...basePayload } = payload;
 
     const sendCompletionPost = async (chatId: string) =>
-      this.fetchImpl(`${this.baseUrl}/api/chat/completions`, {
+      this.send(`${this.baseUrl}/api/chat/completions`, {
         method: 'POST',
         headers: this.buildHeaders({ Accept: 'application/json, text/event-stream' }),
         body: JSON.stringify({
@@ -1365,7 +1417,8 @@ export class OpenWebUIClient {
     return this.request(`/api/v1/chats/${encodeURIComponent(chatId)}`, { signal });
   }
 
-  private socketAuthToken(): string | undefined {
+  private async socketAuthToken(signal?: AbortSignal): Promise<string | undefined> {
+    if (this.accessToken) this.token = await abortable(this.accessToken(), signal);
     if (this.token) {
       return this.token;
     }
@@ -1394,7 +1447,7 @@ export class OpenWebUIClient {
   // OpenWebUI has no HTTP route for marking one chat read; the web client emits
   // this Socket.IO event, which updates last_read_at server-side.
   async markChatRead(chatId: string, timeoutMs = 2000): Promise<void> {
-    const token = this.socketAuthToken();
+    const token = await this.socketAuthToken();
     if (!token) {
       return;
     }
@@ -1674,7 +1727,7 @@ export class OpenWebUIClient {
     }
     const maxBytes = 20 * 1024 * 1024;
     const sameOrigin = url.origin === new URL(this.baseUrl).origin;
-    const response = await this.fetchImpl(url.toString(), {
+    const response = await this.send(url.toString(), {
       headers: sameOrigin
         ? this.buildHeaders({ Accept: 'image/*' }, true)
         : { Accept: 'image/*' },

@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
 import { ApiError, OpenWebUIClient } from '../../api/client.js';
 import type { ServerConfig, SigninResult } from '../../api/types.js';
-import { buildOAuthLoginUrl, extractTokenFromInput, openExternalUrl } from '../../cli/oidc.js';
+import { createClient } from '../../cli/context.js';
+import { browserLogin, buildOAuthLoginUrl, extractTokenFromInput, openExternalUrl } from '../../cli/oidc.js';
 import { normalizeServerUrl, upsertProfile } from '../../config/store.js';
-import type { AuthType, ResolvedConnection } from '../../config/types.js';
+import type { AuthType, ResolvedConnection, Session } from '../../config/types.js';
 import { clipboardEmitter, copyActiveTextSelection } from '../utils/clipboard.js';
 import { isSgrMouseInput } from '../utils/mouse.js';
 import { useMouse } from '../utils/useMouse.js';
@@ -67,9 +68,12 @@ export function LoginScreen({
   const [headerNameInput, setHeaderNameInput] = useState('X-User-Email');
   const [headerValueInput, setHeaderValueInput] = useState('');
   const [oidcMode, setOidcMode] = useState<'browser' | 'exchange'>('browser');
+  const [browserUrl, setBrowserUrl] = useState('');
+  const nativeBrowser = step === 'credentials' && selectedMethod?.id === 'oidc' &&
+    oidcMode === 'browser' && serverConfig?.features?.auth_sessions;
 
   // MFA challenge state
-  const [mfaChallengeToken, setMfaChallengeToken] = useState('');
+  const [mfaChallenge, setMfaChallenge] = useState<SigninResult>({});
   const [mfaCodeInput, setMfaCodeInput] = useState('');
   const [pendingAuthType, setPendingAuthType] = useState<AuthType>('password');
 
@@ -112,7 +116,7 @@ export function LoginScreen({
         id: 'oidc',
         badge: 'OIDC',
         label: `Continue with ${label || key}`,
-        description: `Browser SSO via /oauth/${key}/login`,
+        description: 'Browser sign-in',
         provider: key,
       });
     }
@@ -177,37 +181,49 @@ export function LoginScreen({
 
   const finalizeLogin = async (
     authType: AuthType,
-    token?: string,
+    result: SigninResult & { session?: Session },
     headers: Record<string, string> = {},
-    fallbackEmail?: string,
-    fallbackName?: string,
+    signal?: AbortSignal,
   ) => {
+    let { token, session } = result;
     const client = new OpenWebUIClient({ url: normalizedUrl, token, headers });
-    const user = await client.getSessionUser();
+    const user = await client.getSessionUser(signal);
+    if (serverConfig?.features?.auth_sessions && (authType === 'password' || authType === 'ldap')) {
+      ({ token, session } = await client.createSession());
+    }
+    signal?.throwIfAborted();
     const profileName = profileInput.trim() || 'default';
 
     const config = await upsertProfile(profileName, {
       url: normalizedUrl,
       token,
+      session,
       authType,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
-      email: user.email || fallbackEmail,
-      name: user.name || fallbackName,
+      email: user.email || result.email,
+      name: user.name || result.name,
     }, { preservePreferences: true });
-    const savedProfile = config.profiles[profileName]!;
-
-    onAuthenticated(client, {
-      profileName,
-      url: normalizedUrl,
-      token,
-      authType,
-      headers,
-      email: user.email || fallbackEmail,
-      name: user.name || fallbackName,
-      defaultModel: savedProfile.defaultModel,
-      defaultSystemPrompt: savedProfile.defaultSystemPrompt,
-    });
+    const connection = { ...config.profiles[profileName]!, profileName, headers };
+    onAuthenticated(createClient(connection), connection);
   };
+
+  useEffect(() => {
+    if (!nativeBrowser) return;
+    const controller = new AbortController();
+    const client = new OpenWebUIClient({ url: normalizedUrl });
+    void browserLogin(client, selectedMethod.provider ?? 'oidc', url => {
+      setBrowserUrl(url);
+      void openExternalUrl(url);
+    }, controller.signal).then(result =>
+      finalizeLogin('oidc', result, {}, controller.signal),
+    ).catch(err => {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Browser sign-in failed.');
+    });
+    return () => {
+      controller.abort();
+      setBrowserUrl('');
+    };
+  }, [nativeBrowser, normalizedUrl, selectedMethod]);
 
   const handleServerSubmit = async () => {
     if (busy) return;
@@ -240,7 +256,8 @@ export function LoginScreen({
     setInfo(null);
     setStep('credentials');
 
-    if (option.id === 'oidc') {
+    setOidcMode('browser');
+    if (option.id === 'oidc' && !serverConfig?.features?.auth_sessions) {
       const provider = option.provider ?? 'oidc';
       const loginUrl = buildOAuthLoginUrl(normalizedUrl, provider);
       const opened = await openExternalUrl(loginUrl);
@@ -256,8 +273,8 @@ export function LoginScreen({
     if (result.next_step === 'pending') {
       throw new Error('Account is pending administrator approval.');
     }
-    if (result.next_step === 'mfa' && result.challenge_token) {
-      setMfaChallengeToken(result.challenge_token);
+    if ((result.next_step === 'mfa' || result.next_step === 'verify') && result.challenge_token) {
+      setMfaChallenge(result);
       setPendingAuthType(authType);
       setMfaCodeInput('');
       setStep('mfa');
@@ -266,7 +283,7 @@ export function LoginScreen({
     if (!result.token) {
       throw new Error('Server did not return an authentication token.');
     }
-    await finalizeLogin(authType, result.token, {}, result.email, result.name);
+    await finalizeLogin(authType, result);
   };
 
   const handleCredentialsSubmit = async () => {
@@ -282,7 +299,7 @@ export function LoginScreen({
         if (!cleanToken) {
           throw new Error('Enter an API key or session token.');
         }
-        await finalizeLogin('api_key', cleanToken);
+        await finalizeLogin('api_key', { token: cleanToken });
       } else if (selectedMethod.id === 'password') {
         const res = await client.signin(emailInput.trim(), passwordInput);
         await handleSigninResult(res, 'password');
@@ -302,7 +319,7 @@ export function LoginScreen({
         if (!key || !val) {
           throw new Error('Provide both header name and header value.');
         }
-        await finalizeLogin('trusted_header', undefined, { [key]: val });
+        await finalizeLogin('trusted_header', {}, { [key]: val });
       } else if (selectedMethod.id === 'oidc') {
         const cleanToken = extractTokenFromInput(tokenInput);
         if (!cleanToken) {
@@ -313,7 +330,7 @@ export function LoginScreen({
           const res = await client.exchangeOAuthToken(provider, cleanToken);
           await handleSigninResult(res, 'oidc');
         } else {
-          await finalizeLogin('oidc', cleanToken);
+          await finalizeLogin('oidc', { token: cleanToken });
         }
       }
     } catch (err) {
@@ -333,11 +350,13 @@ export function LoginScreen({
     setError(null);
     try {
       const client = new OpenWebUIClient({ url: normalizedUrl });
-      const res = await client.verifyMfa(mfaChallengeToken, mfaCodeInput.trim());
+      const res = await client.verifyMfa(
+        mfaChallenge.challenge_token!, mfaCodeInput.trim(), mfaChallenge.next_step === 'verify',
+      );
       if (!res.token) {
         throw new Error('MFA verification did not return a token.');
       }
-      await finalizeLogin(pendingAuthType, res.token, {}, res.email, res.name);
+      await finalizeLogin(pendingAuthType, res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid MFA code');
     } finally {
@@ -405,6 +424,10 @@ export function LoginScreen({
 
     if (step === 'credentials' && selectedMethod) {
       if (selectedMethod.id === 'oidc' && key.ctrl && input === 'o') {
+        if (nativeBrowser) {
+          if (browserUrl) void openExternalUrl(browserUrl);
+          return;
+        }
         const provider = selectedMethod.provider ?? 'oidc';
         const loginUrl = buildOAuthLoginUrl(normalizedUrl, provider);
         void openExternalUrl(loginUrl).then((opened) => {
@@ -413,6 +436,8 @@ export function LoginScreen({
         return;
       }
       if (selectedMethod.id === 'oidc' && key.tab) {
+        setError(null);
+        setInfo(null);
         setOidcMode((m) => (m === 'browser' ? 'exchange' : 'browser'));
         return;
       }
@@ -671,14 +696,16 @@ export function LoginScreen({
                   <Text>
                     Mode:{' '}
                     <Text color="yellow" bold>
-                      {oidcMode === 'browser'
+                      {nativeBrowser ? 'Browser sign-in' : oidcMode === 'browser'
                         ? 'Browser Session / API Key'
                         : 'OIDC Token Exchange'}
                     </Text>
                   </Text>
                   <Text dimColor>Tab: mode  Ctrl+O: browser</Text>
                 </Box>
-                {renderField(
+                {nativeBrowser ? (
+                  !error && <Text wrap="wrap">{browserUrl || 'Waiting for OpenWebUI...'}</Text>
+                ) : renderField(
                   oidcMode === 'browser' ? 'Session Token or API Key' : 'OIDC Access Token',
                   true,
                   <TextInput
@@ -863,7 +890,7 @@ export function LoginScreen({
           <Text dimColor>{divider}</Text>
           <Box justifyContent="space-between" width={innerWidth}>
             <Text dimColor>
-              {step === 'server'
+              {nativeBrowser ? !error && 'Waiting for browser approval' : step === 'server'
                 ? 'Tab: next field  Enter: connect'
                 : step === 'method'
                   ? '↑/↓: select  Enter: continue'

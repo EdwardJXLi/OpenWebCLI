@@ -1,4 +1,56 @@
 import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { OpenWebUIClient } from '../api/client.js';
+
+export async function browserLogin(
+  client: OpenWebUIClient,
+  provider: string,
+  showUrl: (url: string) => void,
+  cancel?: AbortSignal,
+) {
+  const timeout = AbortSignal.timeout(600_000);
+  const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+  const state = randomBytes(32).toString('base64url');
+  const verifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const server = createServer((req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    if (req.method !== 'GET' || !req.url?.startsWith('/callback?')) {
+      res.writeHead(404).end();
+      return;
+    }
+    const params = new URLSearchParams(req.url.slice('/callback?'.length));
+    const code = params.get('code');
+    if (!code || params.get('state') !== state) {
+      res.writeHead(400).end('Invalid sign-in request.');
+      return;
+    }
+    res.end('Authorization received. Return to OpenWebCLI.', () => server.emit('code', code));
+  });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening', { signal });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Could not start the sign-in callback.');
+    const redirectUri = `http://127.0.0.1:${address.port}/callback`;
+    const id = await client.requestSession(redirectUri, state, challenge, signal);
+    const url = new URL(`${client.baseUrl}/auth/sessions/${id}`);
+    url.searchParams.set('provider', provider);
+    showUrl(url.toString());
+    const [code] = await once(server, 'code', { signal });
+    return await client.exchangeSession(id, code, redirectUri, verifier, signal);
+  } catch (err) {
+    if (timeout.aborted) throw new Error('Browser sign-in timed out.');
+    throw err;
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}
 
 export function buildOAuthLoginUrl(baseUrl: string, provider: string): string {
   const cleanBase = baseUrl.replace(/\/+$/, '');

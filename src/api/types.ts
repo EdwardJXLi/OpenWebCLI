@@ -1,5 +1,6 @@
 export interface ServerFeaturesConfig {
   auth?: boolean;
+  auth_sessions?: boolean;
   auth_trusted_header?: boolean;
   enable_login_form?: boolean;
   enable_signup?: boolean;

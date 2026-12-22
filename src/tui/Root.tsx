@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { OpenWebUIClient } from '../api/client.js';
+import type { OpenWebUIClient } from '../api/client.js';
+import { createClient } from '../cli/context.js';
 import type { ResolvedConnection } from '../config/types.js';
 import { App } from './App.js';
 import { LoginScreen } from './components/LoginScreen.js';
@@ -34,11 +35,7 @@ export function Root({
       return null;
     }
     return {
-      client: new OpenWebUIClient({
-        url: initialConnection.url,
-        token: initialConnection.token,
-        headers: initialConnection.headers,
-      }),
+      client: createClient(initialConnection),
       connection: initialConnection,
     };
   });
